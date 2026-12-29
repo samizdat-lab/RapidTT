@@ -356,6 +356,10 @@ class PairBackend(Backend):
         self.probe_done = None
         self.probe_error = None
         self.probes = 0
+        self.reset_id = None
+        self.reset_done = None
+        self.reset_error = None
+        self.resets = 0
 
     @property
     def teardown(self):
@@ -395,6 +399,10 @@ class PairBackend(Backend):
         if self.probe_id is not None and ev.get('id') == self.probe_id and kind in ('pong', 'error'):
             self.probe_error = None if kind == 'pong' else ev.get('message', 'probe failed')
             self.probe_done.set()
+            return
+        if self.reset_id is not None and (ev.get('id') == self.reset_id and kind in ('reset', 'error') or (kind == 'reset' and ev.get('id') is None)):
+            self.reset_error = None if kind == 'reset' else ev.get('message', 'reset failed')
+            self.reset_done.set()
             return
         if h is None or ev.get('id') != h.req.id:
             if kind == 'error':
@@ -484,6 +492,25 @@ class PairBackend(Backend):
         if self.probe_error:
             raise RuntimeError(self.probe_error)
         return time.monotonic() - started
+
+    async def reset_prefix_cache(self, timeout=30.0):
+        if not self.healthy:
+            raise RuntimeError('engine is unhealthy')
+        ok = await self.loop.run_in_executor(None, self.t.wait_barrier, timeout)
+        if not ok:
+            raise RuntimeError(f'ranks not at the READY barrier: {self.t.dead or "timeout"}')
+        self.resets += 1
+        self.reset_id, self.reset_done, self.reset_error = f'reset-{self.resets}', asyncio.Event(), None
+        try:
+            data = encode_request({'op': 'reset', 'id': self.reset_id})
+            await self.loop.run_in_executor(None, self.t.send, data)
+            await asyncio.wait_for(self.reset_done.wait(), timeout)
+        finally:
+            self.reset_id = None
+        if self.reset_error:
+            raise RuntimeError(self.reset_error)
+        self.images.held.clear()
+        self.resident = 0
 
     def cancel(self, request_id):
         if self.loop is not None:

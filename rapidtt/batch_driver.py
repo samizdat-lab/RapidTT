@@ -424,6 +424,25 @@ class BatchDriver(Driver):
                          pages_total=pool.total_pages, pages_used=pool.used_count, pages_free=pool.free_count)
         return stats
 
+    def _reset_caches(self):
+        self._stop_reading()
+        self._flush_before_prefill()
+        self.prefix_pool.clear()
+        if self.radix_tree is not None:
+            self.radix_tree.clear(self.paged_kv)
+        if self.kv_offload is not None and hasattr(self.kv_offload, 'clear'):
+            self.kv_offload.clear()
+        self._slot_hw.clear()
+        self.resident.reset()
+        if self.paged_kv is not None:
+            for slot in range(self._slots):
+                self.paged_kv.free_slot(slot)
+            self.model.sync_page_table()
+        if getattr(self.model, 'drop_image', None) is not None:
+            for base in list(self.images):
+                self.model.drop_image(base)
+        self.images.clear()
+
     def resident_digest(self):
         """What the ranks compare at shutdown: how far they came. Every step has compared its rows already."""
         return f'{self.decisions}:{self.ticks}:{self.steps}:{self.model.input_rows}'
@@ -463,7 +482,8 @@ class BatchDriver(Driver):
                 self.ping(header)
                 continue
             if op == 'reset':
-                self.emit1('reset')
+                self._reset_caches()
+                self.emit1('reset', id=header.get('id'))
                 continue
             if op == 'generate':
                 # Both ranks read these bytes at the barrier: admit without a decision frame.

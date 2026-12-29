@@ -114,7 +114,10 @@ class Copies:
         p.run(self.table, moves[-1][1][0])
 
     def clear(self, tensors):
-        """Zeros in these planes. Only before the first copy: a stage has them."""
+        """Zeros in these planes."""
+        if not self.vault:
+            zeros = np.zeros((STAGE, PAGE//4), '<u4')
+            self.cards.fill(self.stages[0], *([zeros]*self.cards.per_host))
         moves = [((self.stages[0], 0, PAGE, 0), (x, at, page, first), min(PAGE, page-at), min(STAGE, x.buffer_num_pages()-first))
                  for x in tensors for page in (x.buffer_aligned_page_size(),)
                  for at in range(0, page, PAGE) for first in range(0, x.buffer_num_pages(), STAGE)]

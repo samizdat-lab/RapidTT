@@ -10,6 +10,7 @@ rows, 1/n of all: the mixers and the experts get all rows, and each card adds up
 has nothing to add up: there a card computes its own rows alone, once K and V of all rows are there.
 """
 from dataclasses import replace
+import os
 
 import numpy as np
 
@@ -97,13 +98,20 @@ class Draft:
     """One layer that proposes the next tokens, again and again on what it has made. A row of it is a token with the streams of the row before
     it, at the position of these. So it lags a position behind the trunk (nn/entry.py, nn/next.py)."""
     # The first range has most frequent words. The other wins back proposals for translations and summaries.
-    first, more = 104 << 10, (144 << 10, 160 << 10)
+    _DRAFT_MODES = {
+        'stock': (104 << 10, (144 << 10, 160 << 10)),
+        'ko120': (72 << 10, (144 << 10, 192 << 10)),
+        'ko184': (104 << 10, (144 << 10, 224 << 10)),
+        'ko200': (104 << 10, (144 << 10, 240 << 10)),
+        'full': (0, None),
+    }
+    first, more = _DRAFT_MODES[os.environ.get('RAPIDTT_QWEN4_DRAFT_VOCAB', 'stock')]
 
     def __init__(self, cards, weights, state, spec, streams, hidden, eps, gates=None, turned=None):
         """gates: nn/gated_chunk.py, if there are chunks. turned: copies of the head for these words and for all, if the set has them (nn/head.py)"""
         self.cards, self.streams, self.entry = cards, streams, Entry(cards, weights, 'draft', hidden, state, eps)
         order = turned and turned[0].order
-        head = Head(cards, weights, 'draft.head', self.first, self.more, order=order) if self.more[1] <= weights.shape('draft.head')[1] else None
+        head = Head(cards, weights, 'draft.head', self.first, self.more, order=order) if (self.more is None or self.more[1] <= weights.shape('draft.head')[1]) else None
         self.copy = turned[1] if turned else Head.for_steps(cards, weights, 'draft.head', head)       # that of the model in fewer bits
         self.head = head or self.copy
         if turned:
@@ -143,7 +151,7 @@ class Qwen4(Net):
     turns = back = tails = True     # the rows of images stand in time, rows and columns
     chunks = None                   # None: of 512, 2,048 and 4,096 rows, or on four cards 8,192, if the experts have four bits: what does not depend on the rows is less in a large one
     together = 2                    # layers of a chunk between two yields
-    block, rounds = 4, True         # how deep the draft goes
+    block, rounds = int(os.environ.get('RAPIDTT_QWEN4_BLOCK', '7')), True
     trace_bytes, ring = 256 << 20, 64 << 10
     brought = 204 << 10             # bytes of L1 on every core for weights that the memory brings to several cards before their turn. 0: the cores read all.
                                     # Two cards need that much
@@ -157,16 +165,21 @@ class Qwen4(Net):
     def __init__(self, cards, weights, state):
         m, self.cards = self.model, cards
         cards.wired = True                      # of two cards and more
+        if (env_w := os.environ.get('RAPIDTT_QWEN4_WIDTHS')):
+            self.widths = tuple(sorted(int(x) for x in env_w.split(',') if x.strip()))
+        elif state.slots == 1 and self.widths == (1, 8, 16, 32):
+            self.widths = (1, 8, 32)
         if self.chunks is None:
             # Beside the weights of experts in eight bits the L1 has no room for what 8,192 rows need
-            self.chunks = 512, 2048, max(4096, 2048*cards.n if weights.format('layers.0.experts.up') == 'bfp4' else 0)
+            all_bfp4 = all(weights.format(f'layers.{l}.experts.up') == 'bfp4' for l in range(len(m.layers)))
+            self.chunks = 512, 2048, max(4096, 2048*cards.n if all_bfp4 else 0)
         self.embed, self.streams = Embed(cards, weights), GatedStreams(cards, m.hidden, m.hc.rank, m.norm_eps)
         self.layers = [Layer(cards, weights, state, self.streams, f'layers.{l}', layer, m.hidden, m.norm_eps) for l, layer in enumerate(m.layers)]
         self.ngrams = {l: NGramLayer(cards, weights, f'layers.{l}.ngram', m.hidden, m.ngram.width, m.ngram.dilation, state, f'ngram.{l}',
                                      (*self.widths, *self.chunks), m.norm_eps) for l in m.ngram_layers}
         self.last = self.streams.read(weights, 'read')
         turned = self.block and Turned.of(weights)          # copies of the head, for the drafts and for steps, and the words of the drafts on the cores that have them in L1
-        self.order = Order.of(cards, m.vocab, Draft.first, Draft.more) if turned else None
+        self.order = Order.of(cards, m.vocab, Draft.first, Draft.more) if (turned and Draft.first) else None
         self.head = Head(cards, weights, 'head', order=self.order)
         # The first projection of a mixer is on more cores than the other matrices, so there are two rings. Each holds the largest one that it gets, and the
         # one for the three others of a layer has what is left: then the memory brings them while the cards compute, and stands still while the experts are read.
@@ -191,7 +204,8 @@ class Qwen4(Net):
             self.head.use(self.drafts.copy)
             if self.drafts.head is not self.head.copy:
                 # Beside the units of expert weights, the shared one and their buffers for eight rows (moe.room)
-                self.draft_table = Tables(self.drafts.head.copy, self.head.copy) if turned else self.drafts.head, (776 if self.layers[0].experts.formats[0] == 'bfp4' else 900) << 10
+                all_exp_bfp4 = all(l.experts.formats[0] == 'bfp4' for l in self.layers) and self.drafts.layer.experts.formats[0] == 'bfp4'
+                self.draft_table = Tables(self.drafts.head.copy, self.head.copy) if turned else self.drafts.head, (776 if all_exp_bfp4 else 900) << 10
         # Of a chunk: what the parts read in it, what outlives a yield, and the tokens behind its rows
         self.of_chunk = [self.gates.read(weights, f'layers.{l}.{part}_read') for l in range(len(m.layers)) for part in ('mixer', 'moe')] if self.chunks else ()
         self.rooms = {n: self.gates.room(n//cards.n) for n in self.chunks}
@@ -258,7 +272,7 @@ class Qwen4(Net):
             y = self.layers[l].step(s, self.streams.pass_on(s, y, self.layers[l].reads[0], rows, reduce=True), rows)
         x = self.streams.pass_on(s, y, self.last, rows, reduce=True)
         self.left = s, rows, x
-        if isinstance(self.head.copy, Turned):
+        if self.ahead and isinstance(self.head.copy, Turned):
             self.head.copy.take(x)
         return x
 

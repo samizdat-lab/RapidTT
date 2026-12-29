@@ -393,11 +393,14 @@ class HostKVPool:
             'min_tokens': self.min_tokens,
         }
 
-    def close(self):
+    def clear(self):
         self.entries.clear()
         self.swaps.clear()
-        self.swap_link = None
         self._by_tokens.clear()
         self.used_bytes = 0
+
+    def close(self):
+        self.clear()
+        self.swap_link = None
         if self.backend is not None and hasattr(self.backend, 'close'):
             self.backend.close()

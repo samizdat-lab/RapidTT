@@ -14,6 +14,7 @@ from abc import ABC, abstractmethod
 from bisect import bisect_left, insort
 import gc
 import hashlib
+import sys
 import time
 from weakref import WeakKeyDictionary
 
@@ -453,11 +454,18 @@ class StepEngine(Engine):
                     self._send_words(n, n)
                 step(p)
             self.seconds[step.__name__] = time.monotonic()-start
+            print(f'nn.engine: {step.__name__} took {self.seconds[step.__name__]:.2f}s ({len(self.programs)} programs, widths={self.widths})', file=sys.stderr, flush=True)
         self.tolds = {p: draw.Told(p.answer.arrays[-1], self.cards.hosts, forms[self.widths[0] if key[1] == 'tail' else key[0]], self.words, net.cap, net.order)
                       for key, p in self.programs.items() if key[-1] == 'logits'}
+        t_phase = time.monotonic()
         if self.depths:
             self._time_drafts()
-        self.step_ms = {kind: self._time_steps(kind) for kind in (None, 'ids', 'logits')}      # [ms of a step of 0, 1, 2... rows]
+            self.seconds['time_drafts'] = time.monotonic()-t_phase
+            print(f'nn.engine: time_drafts took {self.seconds["time_drafts"]:.2f}s', file=sys.stderr, flush=True)
+        t_phase = time.monotonic()
+        self.step_ms = {kind: self._time_steps(kind) for kind in (None, 'ids', 'logits')}
+        self.seconds['time_steps'] = time.monotonic()-t_phase
+        print(f'nn.engine: time_steps took {self.seconds["time_steps"]:.2f}s', file=sys.stderr, flush=True)      # [ms of a step of 0, 1, 2... rows]
         if getattr(net, 'homes', None):         # and of a prompt, whose words are new: their experts have to come from RAM
             self.step_ms['new'] = self._time_steps('ids', new=True)
         # Each chunk has been timed three times in a row. With two hosts the network between them can be busy for just that long: 34 ms seemed to be 46, and 160 ms 205, and the driver took

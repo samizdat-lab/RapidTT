@@ -381,7 +381,7 @@ def check_free(plan, machine):
     for host in dict.fromkeys(h for h, _, _ in plan.ranks):
         cards = sorted({n for h, own, _ in plan.ranks if h == host for n in own})
         on(host, launch.SWEEP+'sweep /dev/shm')
-        if who := open_cards(host, cards, machine.profile['runtime']):
+        if who := [w for w in open_cards(host, cards, machine.profile['runtime']) if Path(w[2].split()[0]).name != 'tt-smi']:
             lines = ''.join(f'\n  card {card}: process {pid}  {command}' for card, pid, command in who)
             die(f'cards of {host} are in use. Nothing was started:{lines}')
 
@@ -534,8 +534,11 @@ def run_server(args, machine, plan, front, folder, run_id, stop):
     commands = []
     for rank, ((host, path, _), (_, _, visible)) in enumerate(zip(places, plan.ranks)):
         argv = launch.serve_worker_argv(path, rank, plan.layout, len(places))
+        env_pass = [f'{k}={v}' for k, v in sorted(os.environ.items()) if k.startswith(('RAPIDTT_QWEN4_', 'RAPIDTT_COPY_'))]
         if visible is not None:
-            argv = ['env', f'TT_VISIBLE_DEVICES={visible}', *argv]
+            env_pass.insert(0, f'TT_VISIBLE_DEVICES={visible}')
+        if env_pass:
+            argv = ['env', *env_pass, *argv]
         commands.append([*launch.to(host), 'exec '+shlex.join(argv)])
     address = ['--host', args.host, '--port', str(args.port)]
     spec = dict(commands=commands, control=launch.serve_control_argv(launch.to(places[-1][0]), places[-1][1]),

@@ -2,6 +2,7 @@
 from array import array
 from collections import defaultdict
 from itertools import islice
+import os
 import time
 
 import numpy as np
@@ -93,7 +94,7 @@ class Copies:
     others: texts from which he may copy, too, though they are not in his own, as lists of tokens. Two hosts that add the same find the same.
 
     Every run of LEAST tokens has a number, that of its bytes as a polynomial. `newest` knows the last place behind each number, `before` the one before every place."""
-    LEAST, MOST = 8, 32                             # tokens that have to be the same, and beyond which nobody counts
+    LEAST, MOST = int(os.environ.get('RAPIDTT_COPY_LEAST', '8')), 32                             # tokens that have to be the same, and beyond which nobody counts
     PLACES = 32                                     # that are looked at, the newest ones first
     BETWEEN = -1                                    # no token: nothing goes on from one text to the next
     _TIMES, _BITS = 0x9E3779B97F4A7C15, 2**64-1

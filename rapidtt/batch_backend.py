@@ -39,7 +39,7 @@ class BatchEngineService(EngineService):
 
     async def _loop(self):
         while True:
-            while not self.waiting or len(self.active) >= self.max_running or not self._images_fit(self.waiting[0]):
+            while self._resetting or not self.waiting or len(self.active) >= self.max_running or not self._images_fit(self.waiting[0]):
                 self.wakeup.clear()
                 timeout = None
                 if (not self.active and self.probe_interval > 0 and
@@ -153,6 +153,10 @@ class BatchPairBackend(PairBackend):
         if self.probe_id is not None and ev.get('id') == self.probe_id and kind in ('pong', 'error'):
             self.probe_error = None if kind == 'pong' else ev.get('message', 'probe failed')
             self.probe_done.set()
+            return
+        if self.reset_id is not None and (ev.get('id') == self.reset_id and kind in ('reset', 'error') or (kind == 'reset' and ev.get('id') is None)):
+            self.reset_error = None if kind == 'reset' else ev.get('message', 'reset failed')
+            self.reset_done.set()
             return
         rid = ev.get('id')
         h = self.handles.get(rid)

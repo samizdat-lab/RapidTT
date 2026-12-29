@@ -20,6 +20,7 @@ import json
 import os
 import re
 import signal
+import socket
 import sys
 import time
 import traceback
@@ -63,6 +64,12 @@ class Conn:
         self.closed = False
         self.write_timeout = write_timeout     # a client that stops reading is dropped after this
         self.request_id = None
+        sock = writer.get_extra_info('socket')
+        if sock is not None:
+            try:
+                sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+            except OSError:
+                pass
         peer = writer.get_extra_info('peername')
         self.peer = f'{peer[0]}:{peer[1]}' if isinstance(peer, tuple) else str(peer)
 
@@ -646,7 +653,7 @@ class App:
                 await self._send(req.conn, 204, b'', 'text/plain')
                 return True
             handler, route = self._route(req)
-            protected = route.startswith('/v1/') or route in ('/tokenize', '/detokenize')
+            protected = route.startswith('/v1/') or route in ('/tokenize', '/detokenize', '/reset_prefix_cache')
             if protected and not self._authorized(req):
                 raise APIError(401, 'Incorrect API key provided.', 'invalid_request_error', 'invalid_api_key')
             status = await handler(req) or 200
@@ -686,6 +693,8 @@ class App:
             ('POST', '/tokenize'): self.tokenize, ('POST', '/v1/tokenize'): self.tokenize,
             ('POST', '/detokenize'): self.detokenize, ('POST', '/v1/detokenize'): self.detokenize,
             ('GET', '/version'): self.version, ('GET', '/v1/version'): self.version,
+            ('POST', '/reset_prefix_cache'): self.reset_prefix_cache,
+            ('POST', '/v1/reset_prefix_cache'): self.reset_prefix_cache,
             ('GET', '/metrics'): self.metrics_page, ('GET', '/'): self.index,
         }
         if (m, p) in table:
@@ -739,6 +748,22 @@ class App:
         self.metrics.resident.set(tokens)
         self.metrics.connections.set(len(self.connections))
         await self._send(req.conn, 200, self.metrics.render().encode(), 'text/plain; version=0.0.4; charset=utf-8')
+
+    async def reset_prefix_cache(self, req):
+        await self.service.reset_prefix_cache()
+        if self.reasoning_memo is not None:
+            with self.reasoning_memo.lock:
+                self.reasoning_memo.items.clear()
+        with self.tok.memo.lock:
+            self.tok.memo.items.clear()
+        from . import images
+        self.ledger.bases.clear()
+        self.ledger.recent.clear()
+        self.ledger.next = images.FIRST
+        with self.shown.lock:
+            self.shown.known.clear()
+            self.shown.size = 0
+        await self._send_json(req.conn, 200, {'status': 'ok', 'reset': True})
 
     async def models(self, req):
         await self._send_json(req.conn, 200, {'object': 'list', 'data': [self._card(name) for name in self.served]})

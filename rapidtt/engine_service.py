@@ -136,6 +136,9 @@ class Backend:
     def cancel(self, request_id: str):
         pass
 
+    async def reset_prefix_cache(self):
+        pass
+
     async def close(self):
         self.ready = False
 
@@ -158,6 +161,8 @@ class EngineService:
         self.log = log or (lambda *a: None)
         self.started_at = time.time()
         self.served = 0
+        self._reset_lock = asyncio.Lock()
+        self._resetting = False
 
     @property
     def ready(self):
@@ -230,7 +235,7 @@ class EngineService:
 
     async def _loop(self):
         while True:
-            while not self.waiting:
+            while not self.waiting or self._resetting:
                 self.wakeup.clear()
                 timeout = None
                 if self.probe_interval > 0 and callable(getattr(self.backend, 'probe', None)):
@@ -289,6 +294,35 @@ class EngineService:
                     self.log(f'request {h.req.id} timed out after {h.req.timeout}s')
                     self.metrics.failures.inc(1, 'timeout')
                     self.cancel(h, 'timeout')
+
+    async def reset_prefix_cache(self, timeout=1.0):
+        if self.stopping:
+            raise APIError(503, 'server is shutting down', 'server_error', 'shutting_down')
+        if not self.backend.healthy:
+            raise APIError(503, 'engine is unhealthy; see /health', 'server_error', 'engine_unhealthy')
+        if not self.backend.ready:
+            raise APIError(503, 'engine is still loading or warming up; retry when /health returns 200',
+                           'server_error', 'not_ready', headers={'Retry-After': '10'})
+        async with self._reset_lock:
+            self._resetting = True
+            try:
+                deadline = time.monotonic() + timeout
+                while True:
+                    busy = self.running is not None or bool(getattr(self, 'active', None))
+                    if not busy:
+                        break
+                    if time.monotonic() >= deadline:
+                        raise APIError(409, 'cannot reset prefix cache while requests are active',
+                                       'conflict', 'cache_busy')
+                    await asyncio.sleep(0.02)
+                if self.waiting:
+                    raise APIError(409, 'cannot reset prefix cache while requests are queued',
+                                   'conflict', 'cache_busy')
+                await self.backend.reset_prefix_cache()
+                self.metrics.resident.set(0)
+            finally:
+                self._resetting = False
+                self.wakeup.set()
 
     async def shutdown(self, grace=30.0):
         self.stopping = True
@@ -351,6 +385,9 @@ class MockBackend(Backend):
 
     def cancel(self, request_id):
         self.stops.add(request_id)
+
+    async def reset_prefix_cache(self):
+        self.resident.reset()
 
     def _logits(self, target, n):
         rows = np.repeat(self._base[None, :], n, axis=0)
