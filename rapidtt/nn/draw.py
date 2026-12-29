@@ -35,23 +35,23 @@ def room(cards, y):
     return tt.allocate_tensor_on_device(spec, cards.mesh)
 
 
-def tell(cards, y, rows, words, vocabulary, rest, cap=None):
-    """y: a line whose first columns are the `words` words of this card, whole tiles. vocabulary: the words of all cards. rows: the Rows of the
-    step, with the heat 1/T of each. cap: the SoftCap that the logits get behind y, if there is one. Returns uint32 [1, 1, rows of a tile,
-    16*cores] in rows."""
+def tell(cards, y, rows, words, vocabulary, rest, cap=None, order=None):
     tt, (tall, each, cores), p = cards.tt, shape(y), Launch(cards)
     spec = tt.TensorSpec(tt.Shape((1, 1, tall, TOLD*cores)), tt.uint32, tt.ROW_MAJOR_LAYOUT, buffer_type=tt.BufferType.DRAM)
     told, here = tt.allocate_tensor_on_device(spec, cards.mesh), range(cores)
     p.shard(0, y)
     p.buffer(1, here, 'fp32', 1)
-    p.buffer(2, p.all, 'uint32', 1, page=SLOT*(p.wide+-(-cores//p.wide)+2))      # core 0 writes to all of them
+    p.buffer(2, p.all, 'uint32', 1, page=SLOT*(p.wide+-(-cores//p.wide)+2))
     p.buffer(3, here, 'uint32', 1, page=4*TOLD*tall)
     p.buffer(16, here, 'fp32', 1)
     p.buffer(17, here, 'fp32', 1)
     p.buffer(18, here, 'uint32', -(-each//32), page=4096)
     for _ in range(3):
         p.semaphore()
-    form = dict(rows=tall, each=each, parts=cores, words=words//32, vocabulary=-(-vocabulary//32), reach=REACH, cap=bool(cap))
+    extra = {}
+    if order and not order.constants['doubles']:
+        extra = dict(order_theirs=order.constants['theirs'], order_extra=order.constants['order_extra'])
+    form = dict(rows=tall, each=each, parts=cores, words=words//32, vocabulary=-(-vocabulary//32), reach=REACH, cap=bool(cap), **extra)
     number = cards.number.buffer_address()
     for noc in (0, 1):
         p.move('nn_draw_io', here, noc, common=[number, rows.table.buffer_address()+4*rows.at['heat'], told.buffer_address(), rest.buffer_address()],
@@ -73,8 +73,9 @@ class Told:
         (rows, each, cores), n = form, hosts*len(arrays)
         self.arrays, self.tall, self._draw = arrays, rows, told_library()
         self.at = np.array([[a.reshape(hosts, rows, -1)[h, r].ctypes.data for h in range(hosts) for a in arrays] for r in range(rows)], np.uintp)
-        self.order = np.ascontiguousarray(order.words//32, 'i4') if order else None
-        self.form = Form(n, cores, each, words, REACH, *((cap.scale, cap.limit) if cap else (1, 0)), self.order.ctypes.data if order else None)
+        self.order = np.ascontiguousarray(order.tile_map, 'i4') if order else None
+        told_words = 32*order.tile_map.shape[1] if order else words
+        self.form = Form(n, cores, each, told_words, REACH, *((cap.scale, cap.limit) if cap else (1, 0)), self.order.ctypes.data if order else None)
         self.rows = [row.ctypes.data for row in self.at]
 
     def draw(self, row, options, u):

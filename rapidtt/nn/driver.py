@@ -146,7 +146,7 @@ class Driver(BatchDriver):
         """On the rank that has the requests: whether decide() would have something to say. Each look for stops takes all out of the FIFO, a request that has
         just come, too. It is still with `control` then: once somebody waited until the next one came."""
         control = self.control
-        return bool(self.teardown.stop_requested or isinstance(control, BatchControl) and (control.news() or control.asked())
+        return bool(self.teardown.stop_requested or (isinstance(control, BatchControl) or getattr(control, 'direct', False)) and (control.news() or control.asked())
                     or any(rid in control.stopped for rid in (*self.reqs, *(s['rid'] for s in self.swapped)))
                     or self.backlog and not self.swapped and len(self.reqs) < self.max_batch)
 
@@ -653,11 +653,11 @@ class Driver(BatchDriver):
         return live.fed < live.key.images_end or self._left(live) >= self.chunked_prefill.MIN_TOKENS
 
     def _piece(self, req):
-        """How many rows of a prompt come next, in a step or a chunk. 0: no chunk is worth it for the rest."""
         start = req.live.fed
         if not self._takes_chunks(req.live):
             return 0
-        return min(-start % PANEL, self.micro) or self.chunked_prefill.fitting(self._until_mark(req, self.chunked_prefill.best(self._left(req.live), start)), start)
+        rem = self._until_mark(req, self._left(req.live), chunk=True)
+        return min(-start % PANEL, self.micro) or self.chunked_prefill.fitting(self._until_mark(req, self.chunked_prefill.best(rem, start)), start)
 
     def _until_mark(self, req, n, chunk=True):
         """The next n rows of a prompt in a chunk or a step, or fewer: up to the first place for a copy that could not be made any more behind all

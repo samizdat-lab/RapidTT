@@ -19,10 +19,8 @@ from .weights import TILE_BYTES
 class Near:
     k = 2                                   # more than one word is wanted (kernels/nn_pick.hpp)
 
-    def __init__(self, cards, on_card, words, reach, rows=None):
-        """on_card: words of a card, words: of all of them. reach: a word whose logit by the copy is that much less than that of the first one of all cards is not looked at again. rows: the Rows of the
-        step, if it has fewer than a tile"""
-        self.cards, self.on_card, self.words, self.reach, self.rows, self.peaks = cards, on_card, words, reach, rows, None
+    def __init__(self, cards, on_card, words, reach, rows=None, order=None):
+        self.cards, self.on_card, self.words, self.reach, self.rows, self.order, self.peaks = cards, on_card, words, reach, rows, order, None
 
     def _pages(self, count, words):
         tt = self.cards.tt
@@ -43,7 +41,10 @@ class Near:
 
     @property
     def constants(self):
-        return dict(k=self.k, words=self.on_card, vocabulary=self.words, bar=int(np.float32(self.reach).view('<u4')), late=1)
+        extra = {}
+        if self.order and not self.order.constants['doubles']:
+            extra = dict(order_theirs=self.order.constants['theirs'], order_extra=self.order.constants['order_extra'])
+        return dict(k=self.k, words=self.on_card, vocabulary=self.words, bar=int(np.float32(self.reach).view('<u4')), late=1, **extra)
 
     @property
     def table(self):

@@ -20,11 +20,21 @@ constexpr uint32_t rest = dense::columns%dense::width ? dense::columns%dense::wi
 // The words of a group of columns: the first one, and how many it has.
 struct Words { uint32_t first, count; };
 inline Words words(uint32_t at, uint32_t tiles) {
+#ifdef NN_ORDER_EXTRA
+    const uint32_t self = NN_WIDE*get_absolute_logical_y()+get_absolute_logical_x();
+    constexpr uint32_t non_draft = dense::each - NN_ORDER_THEIRS;
+    const uint32_t prev = self * non_draft;
+    const uint32_t extra = prev >= NN_ORDER_EXTRA ? 0 : (NN_ORDER_EXTRA - prev < non_draft ? NN_ORDER_EXTRA - prev : non_draft);
+    const uint32_t valid = NN_ORDER_THEIRS + extra;
+    const uint32_t left = valid > at ? 32*(valid-at) : 0;
+    return {32*(self*dense::each+at), left < 32*tiles ? left : 32*tiles};
+#else
     const uint32_t card = NN_CARDS == 1 ? 0 : *reinterpret_cast<volatile tt_l1_ptr uint32_t*>(get_common_arg_val<uint32_t>(0));
     const uint32_t self = NN_WIDE*get_absolute_logical_y()+get_absolute_logical_x(), first = 32*(self*dense::each+at);
     const uint32_t before = card*NN_WORDS, left = NN_VOCABULARY > before ? NN_VOCABULARY-before : 0;
-    const uint32_t end = left < NN_WORDS ? left : NN_WORDS;             // the columns of this card that have a word
+    const uint32_t end = left < NN_WORDS ? left : NN_WORDS;
     return {before+first, end <= first ? 0 : end-first < 32*tiles ? end-first : 32*tiles};
+#endif
 }
 
 #ifdef TRISC_MATH

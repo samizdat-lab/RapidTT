@@ -756,6 +756,9 @@ class App:
                 self.reasoning_memo.items.clear()
         with self.tok.memo.lock:
             self.tok.memo.items.clear()
+        with self.tok.lock:
+            self.tok.known.clear()
+            self.tok.known_size = 0
         from . import images
         self.ledger.bases.clear()
         self.ledger.recent.clear()
@@ -1130,12 +1133,15 @@ class App:
             pass
 
     async def _heartbeat(self, sse, agen):
-        """Re-yield pieces; while waiting (long prefill / queue), send SSE comments so proxies keep the stream."""
+        if not self.heartbeat:
+            async for piece in agen:
+                yield piece
+            return
         it = agen.__aiter__()
         nxt = asyncio.ensure_future(it.__anext__())
         try:
             while True:
-                done, _ = await asyncio.wait({nxt}, timeout=self.heartbeat if self.heartbeat else None)
+                done, _ = await asyncio.wait({nxt}, timeout=self.heartbeat)
                 if not done:
                     await sse.raw(': keep-alive\n\n')
                     continue

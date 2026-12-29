@@ -22,8 +22,15 @@ static_assert((rows == 8 || rows == 32) && masks <= 4);
 
 // Tiles of a core that have words. The last card can have fewer than the others, and the last cores none.
 inline uint32_t tiles(uint32_t card, uint32_t self) {
+#ifdef NN_ORDER_EXTRA
+    constexpr uint32_t non_draft = each - NN_ORDER_THEIRS;
+    const uint32_t prev = self * non_draft;
+    const uint32_t extra = prev >= NN_ORDER_EXTRA ? 0 : (NN_ORDER_EXTRA - prev < non_draft ? NN_ORDER_EXTRA - prev : non_draft);
+    return NN_ORDER_THEIRS + extra;
+#else
     const uint32_t first = card*NN_WORDS+self*each, end = (card+1)*NN_WORDS < NN_VOCABULARY ? (card+1)*NN_WORDS : NN_VOCABULARY;
     return first >= end ? 0 : end-first < each ? end-first : each;
+#endif
 }
 
 // Where a number is in a tile of 32 rows

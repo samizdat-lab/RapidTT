@@ -14,6 +14,7 @@ from abc import ABC, abstractmethod
 from bisect import bisect_left, insort
 import gc
 import hashlib
+import os
 import sys
 import time
 from weakref import WeakKeyDictionary
@@ -385,7 +386,7 @@ class StepEngine(Engine):
             y = net.scores(step(rows))
             if rows.most not in self.rests:
                 self.rests[rows.most], forms[rows.most] = draw.room(self.cards, y), draw.shape(y)
-            return *heard(rows), self.to_hosts(draw.tell(self.cards, y, rows, self.words, self.vocab, self.rests[rows.most], net.cap))
+            return *heard(rows), self.to_hosts(draw.tell(self.cards, y, rows, self.words, self.vocab, self.rests[rows.most], net.cap, net.order))
         for n in self.widths:
             for kind, run in ((None, write), ('ids', ids), ('logits', told)):
                 program((n, kind), run)
@@ -399,8 +400,12 @@ class StepEngine(Engine):
             for k in (1, 2, 4, 8, 16):
                 if k <= self.slot_count and self.micro//k > 1:
                     most = min(self.draft_block, self.micro//k-1)
-                    # Fewer, where they take less time: if they are made one after the other, or if their rows fit into a smaller step
-                    fewer = (1, 2, 4, 8) if net.rounds else [w//k-1 for w in self.widths if w >= 4*k]
+                    if env_d := os.environ.get('RAPIDTT_QWEN4_DRAFT_DEPTHS'):
+                        fewer = tuple(sorted(int(x) for x in env_d.split(',') if x.strip()))
+                    elif k == 1 and net.rounds and self.cards.n == 1:
+                        fewer = (1, 2, 3, 4, 5, 6, 7)
+                    else:
+                        fewer = (1, 2, 4, 8) if net.rounds else [w//k-1 for w in self.widths if w >= 4*k]
                     self.depths[k] = *(d for d in fewer if d < most), most
                     for depth in self.depths[k]:
                         program((k, 'draft', depth), lambda rows, depth=depth: out if isinstance(out := net.draft(rows, depth), tuple) else (out,),
@@ -420,6 +425,8 @@ class StepEngine(Engine):
         self.copies.compile()
         head, beside = net.draft_table or (None, 0)
         keep, place = head.fitting(beside) if head and self.depths else 0, None
+        if head and self.depths:
+            print(f'nn.engine: draft_table keep={keep} beside={beside} shared={head.shared}', file=sys.stderr, flush=True)
         self.head_ready, self.head_shared = False, bool(keep and head.shared)
         if keep:
             self.programs[0, 'refill'] = Program(self.cards, head.refill)
@@ -540,7 +547,8 @@ class StepEngine(Engine):
         """A program has a time for one row more than the smaller one can take, and a time for all that it can take itself. new: with other words every time."""
         at, ms = [], []
         for before, width in zip((0, *self.widths), self.widths):
-            for n in sorted({before+1, width}):
+            points = range(before+1, width+1) if width <= 8 else sorted({before+1, width})
+            for n in points:
                 program, some = self.programs[width, kind], []
                 for turn in range(1, 6) if new else (0,):
                     self._send_words(width, n, turn=turn)
@@ -874,7 +882,7 @@ class Chunks:
         spent, self.first = steps[:1], [0]
         for rows in range(1, 2*most+1):
             ms, n = min(((steps[rows], 0), *((ms+(spent[rows-n] if rows > n else end[n]), n) for n, ms in self.ms.items() if rows >= self.least[n])),
-                        key=lambda way: (way[0], -way[1]))
+                        key=lambda way: (round(way[0], 1), -way[1]))
             spent.append(ms), self.first.append(n)
         # From so many rows on, some chunk is always faster than steps.
         self.MIN_TOKENS = max(micro+1, 1+max(rows for rows, n in enumerate(self.first) if not n)) if self.first[-1] else 1 << 40

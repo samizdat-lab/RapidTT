@@ -65,7 +65,9 @@ struct Found {
     }
     // What the words of a tile get. mask: the rows for which one of them counts
     void take(uint32_t mask, uint32_t tile) {
-        const uint32_t before = 32*tile, words = NN_VOCABULARY-before < 32 ? NN_VOCABULARY-before : 32;
+        const uint32_t before = 32*tile;
+        if (before >= NN_VOCABULARY) return;
+        const uint32_t words = NN_VOCABULARY-before < 32 ? NN_VOCABULARY-before : 32;
         const uint32_t from = NN_GAP && before >= NN_PREFIX ? before+NN_GAP : before;               // the words of a draft are two ranges
         const auto y = nn::words(get_read_ptr(cb_y));
         for (; mask; mask &= mask-1) {

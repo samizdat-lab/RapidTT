@@ -153,7 +153,7 @@ class Head(Matrix):
         """The most likely word of every row, the first of equal ones: uint32 [1, 1, rows, 1] in rows, the same on all cards."""
         if self.order or self.copy and not self.many:       # all words that can be the best ones. Without a copy those are nearly only the best ones themselves
             copy, best = self.copy or self, Best(self.cards, 1, self.words, self.vocabulary)
-            near = Near(self.cards, copy.words, copy.vocabulary, self.reach if self.copy else 2**-10, rows)
+            near = Near(self.cards, copy.words, copy.vocabulary, self.reach if self.copy else 2**-10, rows, order=copy.order)
             lists = near.again(x, copy._run(x, near), self)
         elif self.copy and (x.shape[-2] == 8 or not isinstance(self.copy, Divided)):
             best, lists = Best(self.cards, 1, self.words, self.vocabulary), self.copy._best(x, self.many, self.reach, rows)[1]
@@ -244,7 +244,8 @@ class Order:
         a = draft*n+card
         b = np.where(there < theirs, draft-tiles, cores*theirs-tiles+core*(columns-theirs)+there-theirs)
         self.places = np.where((there < theirs) & (draft < tiles), a+gap*(a >= first), np.where(b < others, card*others+b+np.where(card*others+b < gap, first, every), -1))
-        self.words = 32*self.places[:, :words//32]      # the first word of every column with words, by card
+        self.tile_map = np.ascontiguousarray(self.places, 'i4')
+        self.words = 32*self.places[:, :words//32]
         self.draft = Order(n, **dict(constants, columns=theirs, words=32*cores*theirs, doubles=1))
 
     @classmethod
@@ -255,10 +256,9 @@ class Order:
         theirs, columns = -(-every//n), -(-tiles//grid)
         each, cores = -(-theirs//grid), -(-tiles//columns)
         whole = vocabulary == 32*n*tiles and every == n*theirs and not first % 32 and not start % 32 and not end % 32
-        # With fewer than eight columns a draft has no table. And its matrices have to come out with as many columns on as many cores
-        if not whole or each < 8 or each >= columns or not cores*(each-1) < theirs <= cores*each or -(-cores*each//grid) != each or cores*columns-tiles >= columns-each:
+        if not whole or each < 8 or each >= columns or not cores*(each-1) < theirs <= cores*each or -(-cores*each//grid) != each or tiles < cores*each:
             return None
-        return cls(n, columns=columns, holders=cores, theirs=each, their_tiles=theirs, their_first=first//32, their_gap=(start-first)//32, their_all=every, words=32*tiles, vocabulary=vocabulary, doubles=0)
+        return cls(n, columns=columns, holders=cores, theirs=each, their_tiles=theirs, their_first=first//32, their_gap=(start-first)//32, their_all=every, words=32*tiles, vocabulary=vocabulary, doubles=0, order_extra=tiles-cores*each)
 
     @property
     def tiles(self):
@@ -267,8 +267,9 @@ class Order:
         return n*(c['holders']*c['theirs'] if c['doubles'] else c['words']//32)
 
     def arrange(self, line, card, out):
-        """Puts the logits of the words of a card, as scores() has them, into their places in those of a row."""
-        out[(self.words[card][:, None]+np.arange(32)).reshape(-1)] = line[:32*self.words.shape[1]]
+        idx = np.flatnonzero(self.places[card] >= 0)
+        tiles = self.places[card, idx]
+        out[(tiles[:, None]*32+np.arange(32)).reshape(-1)] = line.reshape(-1, 32)[idx].reshape(-1)
 
 
 class Tables:
