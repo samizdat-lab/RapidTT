@@ -189,40 +189,21 @@ class Continuation(unittest.IsolatedAsyncioTestCase):
 
 
 class SingleCard(unittest.TestCase):
-    def test_modes(self):
+    def test_order_toggle(self):
         from rapidtt.nets import qwen4
-        from rapidtt.nn.ahead import Ahead, BANKS, Own
+        from rapidtt.nn.ahead import Own
 
-        def matrix(cores):
-            m = Mock(deep=True)
-            m.runs = [SimpleNamespace(cores=cores, matrices=[SimpleNamespace(shape=(32, 32*cores))],
-                                      formats=('bfp8',), piece=(1, 1))]
-            return m
-
-        narrow, wide = matrix(BANKS), matrix(2*BANKS)
-        turn = matrix(2*BANKS)
-        turn.deep = False
-        events = [(narrow, 1.), (wide, 1.), (turn, 1.), Own(1., 1.)]
+        events = [Own(1., 1.)]
         model = Mock(layers=[], ngram_layers=[], hidden=64, vocab=VOCAB)
         net = qwen4.Qwen4.of(model, chunks=(), block=7)
         cards = Mock(n=1, push=False)
-        for mode, count in [('', 0), ('0', 0), ('1', 1), ('2', 2)]:
-            with self.subTest(mode=mode), patch.dict(os.environ, RAPIDTT_QWEN4_SINGLE_AHEAD=mode,
-                                                     RAPIDTT_QWEN4_NO_ORDER=str(int(mode == '1'))), \
-                    patch.object(net, 'events', return_value=events), patch.object(Ahead, '_open'), \
+        for no_order in ('0', '1'):
+            with self.subTest(no_order=no_order), patch.dict(os.environ, RAPIDTT_QWEN4_NO_ORDER=no_order), \
+                    patch.object(net, 'events', return_value=events), \
                     patch.multiple(qwen4, Embed=Mock(), GatedStreams=Mock(), Head=Mock(), Turned=Mock(),
                                    Order=Mock(), Draft=Mock(first=64, more=None)):
                 qwen4.Draft.return_value.head = qwen4.Head.return_value.copy
                 graph = net(cards, Mock(), Mock(slots=1))
-                self.assertEqual(graph.order is None, mode == '1')
+                self.assertEqual(graph.order is None, no_order == '1')
                 self.assertEqual(qwen4.Turned.call_count, 2)
-                if not count:
-                    self.assertIsNone(graph.ahead)
-                    continue
-                self.assertEqual(len(graph.ahead.rings), count)
-                self.assertEqual(graph.ahead.matrices, (wide,) if count == 1 else (narrow, wide))
-                graph.ngrams, graph.layers = {0: None}, [Mock(reads=[None])]
-                graph.streams.begin.return_value = None, None
-                with patch.object(graph.ahead, 'begin') as begin:
-                    graph.begin(Mock(most=7))
-                    begin.assert_called_once_with(8)
+                self.assertIsNone(graph.ahead)

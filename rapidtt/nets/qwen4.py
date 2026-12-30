@@ -15,7 +15,7 @@ import os
 import numpy as np
 
 from ..nn import delta, lookup, moe
-from ..nn.ahead import Ahead, Own, largest, pushable, whole
+from ..nn.ahead import Ahead, Own, whole
 from ..nn.delta import Delta
 from ..nn.embed import Embed
 from ..nn.engine import Net
@@ -190,22 +190,9 @@ class Qwen4(Net):
             turned = few, Turned(cards, weights, order=self.order, draft=few)
             self.head.use(turned[1])
         self.ahead, steps = None, {rows: self.events(us) for rows, us in TIMES[max(cards.n, 2)].items()}
-        matrices = [e[0] for e in steps[1] if isinstance(e, tuple) and not isinstance(e, Own)]
-        single = os.environ.get('RAPIDTT_QWEN4_SINGLE_AHEAD')
-        experiment = cards.n == 1 and single in ('1', '2')
-        if experiment:
-            matrices = [m for m in matrices if pushable(m)]
-            if single == '1' and matrices:
-                cores = largest(matrices)
-                matrices = [m for m in matrices if m.runs[0].cores == cores]
-            kept = set(matrices)
-            steps = {rows: [e[1] if isinstance(e, tuple) and not isinstance(e, Own) and e[0] not in kept else e for e in events]
-                     for rows, events in steps.items()}
-        rooms = whole(matrices)
-        if experiment and rooms:
-            self.ahead = Ahead(cards, steps, rooms, rings=len(rooms))
+        rooms = whole([e[0] for e in steps[1] if isinstance(e, tuple) and not isinstance(e, Own)])
         # On four cards the largest chunks need the last 4 KB
-        elif cards.n > 1 and (left := self.brought-(cards.n == 4)*(4 << 10)-sum(rooms.values())) >= 0:
+        if cards.n > 1 and (left := self.brought-(cards.n == 4)*(4 << 10)-sum(rooms.values())) >= 0:
             rooms[min(rooms)] += left
             if cards.n == 4 and cards.push and len(rooms) == 2 and len(self.layers) == 40 and self.layers[0].experts.formats[0] == 'bfp4':
                 # Of the first 6.55 us the router and the shared expert need 4.1. Resume the remaining pushes behind the experts' last read.
@@ -268,7 +255,7 @@ class Qwen4(Net):
     def begin(self, rows):
         """The layers in front of the first n-grams. Returns the streams, which have taken all of them."""
         if self.ahead:
-            self.ahead.begin(next(most for most in TIMES[max(self.cards.n, 2)] if rows.most <= most))
+            self.ahead.begin(next(most for most in TIMES[self.cards.n] if rows.most <= most))
         first = min(self.ngrams)
         s, x = self.streams.begin(self.embed.step(rows), self.layers[0].reads[0], rows)
         for l in range(first):
