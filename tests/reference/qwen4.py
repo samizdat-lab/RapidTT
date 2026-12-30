@@ -68,6 +68,9 @@ _BFP4 = np.stack((_BFP4[np.arange(256) & 15], _BFP4[np.arange(256) >> 4]), -1).c
 
 def unpack(made, format, shape):
     """The numbers of rapidtt.nn.weights.unpack(), faster."""
+    if format == 'bfp2':
+        from rapidtt.nn.weights import unpack as unpack_slow
+        return unpack_slow(made, format, shape)
     down, across = (-(-n//TILE) for n in shape)
     if format in ('bfp4', 'bfp8'):
         x = np.take(_BFP8, made[:, 64:]) if format == 'bfp8' else np.take(_BFP4, made[:, 64:]).view('f')

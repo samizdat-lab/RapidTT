@@ -153,9 +153,9 @@ def second(x):
 
 class Layer:
     """What the experts of a layer get, and the experts."""
-    def __init__(self, weights, s, l, files):
+    def __init__(self, weights, s, l, files, format='bfp4'):
         """files: arrays [rows, hidden] in BF16, on the disk, as np.load() maps them. weights: Exact of a release."""
-        self.w, self.s, self.name, self.files, self.ends = weights, s, f'layers.{l}', files, np.cumsum([0, *map(len, files)])
+        self.w, self.s, self.name, self.files, self.ends, self.format = weights, s, f'layers.{l}', files, np.cumsum([0, *map(len, files)]), format
         router, logits, self.whole = weights(f'layers.{l}.moe.router')[:, :s.experts], [], 0
         for x in files:
             for i in range(0, len(x), 4*ROWS):
@@ -207,15 +207,15 @@ class Layer:
 
     def fit(self, e):
         """The tiles of `up` and `down` of an expert."""
-        r, w = self.rows(e)
+        (r, w), fmt = self.rows(e), self.format
         up, down, x, v = self.matrix('up', e), self.matrix('down', e), self.x(r[:DOWN]), w[:UP]
-        u = Fit(second(x[:UP]*v)*(len(v)/max(np.square(v).sum(), 1e-9))+SHARED*self.whole, DAMP[0])(up, 'bfp4')
-        return u, Fit(second(self.inner(x, tiles.unpack(u, 'bfp4', up.shape))*w[:DOWN]), DAMP[1])(down, 'bfp4')
+        u = Fit(second(x[:UP]*v)*(len(v)/max(np.square(v).sum(), 1e-9))+SHARED*self.whole, DAMP[0])(up, fmt)
+        return u, Fit(second(self.inner(x, tiles.unpack(u, fmt, up.shape))*w[:DOWN]), DAMP[1])(down, fmt)
 
 
-def rounded(weights, s, l, folders):
+def rounded(weights, s, l, folders, format='bfp4'):
     """The tiles of up and down of all experts of layer l, rounded for what the folders of inputs() have. s: the shape of the experts."""
-    layer, stored = Layer(weights, s, l, [np.load(Path(f)/f'x-{l:02d}.npy', 'r') for f in folders]), Path(folders[0])/'weight.npy'
+    layer, stored = Layer(weights, s, l, [np.load(Path(f)/f'x-{l:02d}.npy', 'r') for f in folders], format), Path(folders[0])/'weight.npy'
     layer.store(stored)
     try:
         with processes(_itself, layer) as pool:
@@ -235,11 +235,12 @@ def fit(release, folders, made, layers=None, beside=None):
     set_ = Set(made, dict(model='qwen4-35b-a3b', level='standard', rounding='fitted', layers=there, moments=dict(
         rows=[sum(a['sizes']) for a in about], kinds=sorted({name for a in about for name in a['names']}), most=MOST, least=LEAST, shared=SHARED, up=UP, down=DOWN,
         damping=DAMP)), beside and Path(beside), precision.load(CONFIG/'precision/qwen4-35b-a3b/standard.json', None).definition)
+    fmt = os.environ.get('RAPIDTT_FIT_FORMAT', 'bfp4')
     for l in there:
         start, s = time.monotonic(), shapes(spec, spec.layers[l])[1]
-        up, down = rounded(weights, s, l, folders)
+        up, down = rounded(weights, s, l, folders, fmt)
         for which, x, shape in ('up', up, (s.experts*s.hidden, 2*s.inner)), ('down', down, (s.experts*s.inner, s.hidden)):
-            set_.add_tiles(f'layers.{l}.experts.{which}', x, shape, 'bfp4', f'layer-{l:02d}-experts')
+            set_.add_tiles(f'layers.{l}.experts.{which}', x, shape, fmt, f'layer-{l:02d}-experts')
         print(f'{time.monotonic()-start:4.0f} s  layer {l}', flush=True)
     for name, t in set_.there.items():
         if name not in set_.index['tensors']:
