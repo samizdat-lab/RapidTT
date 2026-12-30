@@ -670,6 +670,12 @@ class Experts:
             # Bytes of each page that NoC 0 takes over from NoC 1: let both halves of the last weights come at the same time.
             what.update(fused=True, units=self.units, split=256 if rows.most == 1 else 128, inputs=width, chosen=shape.chosen,
                         shared=True, sigmoid=False, bias_logit=False)
+            if os.environ.get('RAPIDTT_EXPERTS_ADAPT_SPLIT') == '1':
+                what['adapt_split'] = True
+            if os.environ.get('RAPIDTT_EXPERTS_RANK_ROW') == '1':
+                what['rank_row'] = True
+            if (ew := os.environ.get('RAPIDTT_EXPERTS_WINDOW')):
+                what['window'] = int(ew)
             late = [router.matrix, rows.table]
         if isinstance(z, Parts):
             what.update(z.constants())

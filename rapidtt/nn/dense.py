@@ -9,6 +9,7 @@ A gate and its other operand can also be on two cores beside each other, if all 
 sends its sum to the left one, and the outputs go to the cores of the line from there. So do those of a run that has cores of its own, one or more for each
 column: it begins behind the cores of the first run, and not where the line has its outputs.
 """
+import os
 from collections import namedtuple
 from math import prod
 
@@ -16,7 +17,7 @@ from .launch import FORMATS, Launch
 from .weights import TILE_BYTES
 
 ACTS = {None: 0, 'silu': 1, 'relu2': 2, 'swiglu': 3}
-AHEAD = 2                           # pieces of weights that a processor has on their way
+AHEAD = int(os.environ.get('RAPIDTT_DENSE_AHEAD', '2'))                           # pieces of weights that a processor has on their way
 PORTION = 8                         # tiles of the input in a piece, which go to all cores together: with the first one they begin. If the weights are
                                     # there before the input, it comes in four: every further one costs .8 us, the reply of all cores among them.
 STAMPED = {8: (16, 32), 32: (4, 64)}    # rows of a tile -> those in a piece that is one packet with its stamp, whatever the weights do: nobody has to answer
@@ -24,7 +25,7 @@ STAMPED = {8: (16, 32), 32: (4, 64)}    # rows of a tile -> those in a piece tha
 PACKET, STAMP = 16384, 64           # bytes that a packet can have, and of a stamp
 ROOM = 1330000                      # bytes of L1 for the buffers of a product: on one card, for 32 rows, it nearly takes the whole input. If more stays
 BESIDE = 64 << 10                   # in L1 than norms and tables, there is less. These are for the smaller buffers
-RATE, GIVEN = 500, 355              # bytes of weights in a clock that all cores ask for, more than the memory gives (490 GB/s) at any clock: the
+RATE, GIVEN = int(os.environ.get('RAPIDTT_DENSE_RATE', '500')), 355              # bytes of weights in a clock that all cores ask for, more than the memory gives (490 GB/s) at any clock: the
                                     # cores have 1,350 MHz in steps, but 1,190 and less when chunks keep them busy. And those that it does give
 FIDELITY = 'HiFi3'                  # the fourth phase of the FPU changes no bit of a product in BFP4, and in BFP8 it takes .003 % of the .05 % of error
 # Its first core, how many, for each input the format and the rows of tiles, the tensors, one for each input, or one for all, the rows and columns of
@@ -191,9 +192,10 @@ def product(cards, xs, parts, runs, each, width, act=None, best=None, deep=False
         if pushed and first == 0:                       # their first blocks come from there, the others from GDDR
             there, others, blocks = dict(brought=pushed.blocks), [*told, pushed.area.buffer_address(), pushed.flag], max(blocks-pushed.blocks, 1)
         # A processor asks for one of its blocks after the other at such a pace that all cores are done at the same time.
+        pace = 0 if RATE <= 0 else 2*size//(RATE*blocks)
         for noc in (0, 1):
             p.move('nn_dense_io', mine, noc, common=[*head, *addresses, *others, *result], **own, **path, computes=1, one=len(tensors) < n,
-                   span=count, pace=2*size//(RATE*blocks), size0=sizes[0], size1=sizes[1], slots0=places[0], slots1=places[1],
+                   span=count, pace=pace, size0=sizes[0], size1=sizes[1], slots0=places[0], slots1=places[1],
                    stored0=stored[0], stored1=stored[-1], **place, **there)
         facts = [ring.start, ring.first] if brought else [number, *best.table] if best else ()
         fidelity, skip = phases(FIDELITY, *formats)
