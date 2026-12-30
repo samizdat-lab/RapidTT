@@ -82,6 +82,8 @@ def _call(call):
 class Tokenizer(tokens.MarkedTokenizer):
     versions = {'tokenizer_sha256': TOKENIZER_SHA256['tiktoken.model']}
     file, official, defaults, think_end = 'tiktoken.model', 'Qwen4', DEFAULTS, THINK_END
+    effort_levels = ('none', 'low', 'high', 'xhigh')
+    default_effort = 'high'
 
     def __init__(self, directory):
         path, names = (tokens.release_file(directory, *file, self.official) for file in TOKENIZER_SHA256.items())

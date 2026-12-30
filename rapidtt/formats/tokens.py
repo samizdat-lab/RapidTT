@@ -169,6 +169,8 @@ class Tokenizer:
     versions: dict              # digests of the files that decide about prompts, for /version
     official: str               # the name of the format in errors
     defaults: dict              # DEFAULTS of the format
+    effort_levels: tuple[str, ...] = ('none', 'low', 'high', 'max')
+    default_effort: str = 'high'
 
     def __init__(self, plain):
         self.plain = plain

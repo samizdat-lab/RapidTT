@@ -298,10 +298,21 @@ def finish_reason(engine_finish, tool_calls=False):
     return 'tool_calls' if tool_calls else 'stop'
 
 
-def model_card(served, created, root=None, max_len=CONTEXT, images=False):
+def model_card(served, created, root=None, max_len=CONTEXT, images=False,
+               effort_levels=('none', 'low', 'high', 'max'), default_effort='high', max_output=None):
+    inputs = ['text', 'image'] if images else ['text']
+    efforts = list(effort_levels)
+    max_out = min(max_len, 131072) if max_output is None else min(max_len, max_output)
     return {'id': served, 'object': 'model', 'created': created, 'owned_by': 'rapidtt',
-            'root': root or served, 'parent': None, 'max_model_len': max_len,
-            'architecture': {'input_modalities': ['text', 'image'] if images else ['text'], 'output_modalities': ['text']},
+            'name': served, 'root': root or served, 'parent': None,
+            'max_model_len': max_len, 'context_window': max_len, 'context_length': max_len,
+            'max_output_tokens': max_out,
+            'input_modalities': inputs, 'output_modalities': ['text'],
+            'supported_effort_levels': efforts,
+            'supported_parameters': ['temperature', 'top_p', 'max_tokens', 'tools', 'tool_choice',
+                                     'response_format', 'reasoning', 'reasoning_effort', 'thinking_budget'],
+            'reasoning': {'supported': True, 'default_effort': default_effort, 'efforts': efforts},
+            'architecture': {'input_modalities': inputs, 'output_modalities': ['text']},
             'permission': [{'id': rid('modelperm-'), 'object': 'model_permission', 'created': created,
                             'allow_create_engine': False, 'allow_sampling': True, 'allow_logprobs': True,
                             'allow_search_indices': False, 'allow_view': True, 'allow_fine_tuning': False,

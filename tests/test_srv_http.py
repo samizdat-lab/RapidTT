@@ -74,9 +74,24 @@ class Chat(Base):
             self.assertEqual(self.srv.request('GET', path)[0], 200)
         st, _, b = self.srv.request('GET', '/v1/models')
         self.assertEqual((st, b['object'], b['data'][0]['object']), (200, 'list', 'model'))
-        self.assertEqual(b['data'][0]['max_model_len'], 1048576)
-        name = b['data'][0]['id']
+        card = b['data'][0]
+        self.assertEqual(card['max_model_len'], 1048576)
+        self.assertEqual((card['context_window'], card['context_length'], card['max_output_tokens']),
+                         (1048576, 1048576, 131072))
+        self.assertEqual((card['input_modalities'], card['output_modalities']), (['text'], ['text']))
+        self.assertIn('high', card['supported_effort_levels'])
+        self.assertIn('reasoning_effort', card['supported_parameters'])
+        self.assertTrue(card['reasoning']['supported'])
+        name = card['id']
         self.assertEqual(self.srv.request('GET', f'/v1/models/{name}')[2]['id'], name)
+        st, _, r = self.chat(model=name, temperature=0, max_tokens=64, reasoning={'enabled': False},
+                             messages=[{'role': 'user', 'content': 'no think'}])
+        self.assertEqual(st, 200)
+        self.assertNotIn('reasoning_content', r['choices'][0]['message'])
+        st, _, r = self.chat(model=name, temperature=0, max_tokens=64, reasoning={'effort': 'low'},
+                             messages=[{'role': 'user', 'content': 'nested effort'}])
+        self.assertEqual(st, 200)
+        self.assertTrue(r['choices'][0]['message'].get('reasoning_content'))
         st, _, b = self.srv.request('GET', '/v1/models/nope')
         self.assertEqual((st, b['error']['code']), (404, 'model_not_found'))
         st, _, b = self.srv.request('GET', '/version')

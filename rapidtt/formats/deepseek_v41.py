@@ -52,6 +52,8 @@ EFFORT_MAP = {'none': 75, 'minimal': 50, 'low': 50, 'medium': 75, 'high': 75, 'x
 class Tokenizer(tokens.Tokenizer):
     """The checkpoint tokenizer plus the official prompt encoder."""
     file, official, defaults, think_end = 'tokenizer.json', 'DeepSeek-V4.1', DEFAULTS, THINK_END_ID
+    effort_levels = ('none', 'low', 'high', 'max')
+    default_effort = 'high'
 
     def __init__(self, model_dir: str | os.PathLike):
         from tokenizers import Tokenizer as _Tok

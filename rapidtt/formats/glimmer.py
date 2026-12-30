@@ -172,6 +172,8 @@ class Tokenizer(tokens.MarkedTokenizer):
     JOIN = True                         # the official code renders one text, and only control tokens divide it
     versions = {'tokenizer_sha256': TOKENIZER_SHA256}
     file, official, defaults, think_end = 'tokenizer.json', 'Muse Glimmer 1.5', DEFAULTS, EOM
+    effort_levels = ('none', 'low', 'medium', 'high', 'xhigh')
+    default_effort = 'xhigh'
 
     def __init__(self, directory):
         from tokenizers import Tokenizer as Fast
