@@ -61,9 +61,17 @@ inline uint32_t rank() {
     const uint32_t x = get_absolute_logical_x(), y = get_absolute_logical_y();
     const uint32_t r = y*NN_WIDE+(NN_WIDE == sizeof col_order ? col_order[x] : x);
 #if NN_RANK_ROW == 2
-    // Cores 0..NN_UNITS-1 prefetched the shared expert during routing and start ~1 unit ahead.
+    // Bijection [0..cores-1]: shared-prefetch cores (number() < NN_UNITS) first, then remaining cores in row-major order.
     const uint32_t n = number();
-    return n < NN_UNITS ? n : NN_UNITS + r;
+    if (n < NN_UNITS) return n;
+    uint32_t below = 0;
+    for (uint32_t i = 0; i < NN_UNITS; ++i) {
+        const uint32_t c = spread::core(swap(i));
+        const uint32_t ix = c % NN_WIDE, iy = c / NN_WIDE;
+        const uint32_t ir = iy*NN_WIDE+(NN_WIDE == sizeof col_order ? col_order[ix] : ix);
+        if (ir < r) ++below;
+    }
+    return NN_UNITS + r - below;
 #else
     return r;
 #endif
