@@ -313,6 +313,14 @@ class HostSampler:
         p = self.p
         return self._grammar is None and not (p.logprobs or self._penalties or self._bias or self.n_out < p.min_tokens)
 
+    @property
+    def told_ok(self):
+        """Whether device-side Told draws can short-circuit full-vocabulary logits readback for the next token."""
+        p = self.p
+        if p.logprobs or self._penalties or self._bias or self.n_out < p.min_tokens:
+            return False
+        return self._grammar is None or not self._grammar.active or p.greedy
+
     def follow(self, drafts, told, row):
         """The tokens behind [last, *drafts] and their logprobs, as speculate() with direct draws, without all logits. told(i, options, u) says
         which token the random number u draws from row i, or None if that takes all of its logits: row(i)."""
@@ -321,7 +329,11 @@ class HostSampler:
         self._opts.top_p = min(self._opts.top_p, 1-1e-9)
         for d in (*drafts, None):
             i, u = len(outs), 0. if p.greedy else self.rng.random()
-            tok, lp = told(i, self._opts, u) if self.plain else None, None
+            tok, lp = None, None
+            if self.told_ok:
+                cand = told(i, self._opts, u)
+                if cand is not None and (self._grammar is None or self._grammar.is_allowed(cand)):
+                    tok = cand
             if tok is None:
                 tok, lp = self._sample_row(row(i), u=u)
             outs.append(tok)

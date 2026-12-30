@@ -93,6 +93,36 @@ class Sampling(unittest.TestCase):
         matcher.is_error.return_value = True
         self.assertEqual(np.flatnonzero(np.isfinite(state.mask_logits(rows[0]))).tolist(), [EOS])
 
+    def test_follow_told_fastpath(self):
+        matcher = Mock()
+        matcher.is_error.return_value = matcher.is_stopped.return_value = False
+        matcher.consume_token.return_value = True
+
+        def mask(ptr, size):
+            ctypes.memset(ptr, 0, size)
+            ctypes.c_uint32.from_address(ptr+4).value = 1 << matcher.consume_token.call_count
+
+        matcher.unsafe_compute_mask_ptr.side_effect = mask
+        with patch.object(grammar, 'llguidance', Mock()) as ll:
+            ll.LLMatcher.return_value = matcher
+            state = grammar.GrammarState(None, '{}', vocab_size=VOCAB, eos_token=EOS, after_token=7)
+        params = SamplingParams(temperature=0.0, json_schema='{}', grammar_after_token=7)
+        with patch.object(grammar, 'create', return_value=state), patch.object(host_sampler, 'library', return_value=(draw, None)):
+            sampler = HostSampler(params)
+        self.assertTrue(sampler.told_ok)
+        # row 0: 9 (pre-think, told allowed), row 1: 7 (THINK_END, told allowed),
+        # row 2: 32 (post-think, told allowed -> 0 row read!), row 3: 9 (post-think, told DISALLOWED -> falls back to row(3) -> 33)
+        told_ids = [9, 7, 32, 9]
+        row_calls = []
+        rows = np.zeros((4, VOCAB), np.float32)
+        rows[3, 33] = 5.0
+        def row_fn(i):
+            row_calls.append(i)
+            return rows[i]
+        outs, _ = sampler.follow([9, 7, 32], lambda i, opt, u: told_ids[i], row_fn)
+        self.assertEqual(outs, [9, 7, 32, 33])
+        self.assertEqual(row_calls, [3])
+
     @unittest.skipUnless(grammar.available(), 'requires llguidance')
     def test_real_mask(self):
         from rapidtt.formats.tokens import tiktoken_bpe

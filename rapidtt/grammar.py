@@ -75,13 +75,30 @@ class GrammarState:
         self.active = after_token is None
         self.after_token = after_token
         self._failed = False
+        self._mask_ready = False
         self._buf = np.empty((vocab_size + 31) // 32, dtype=np.uint32)
         self._matcher = llguidance.LLMatcher(lltok, llguidance.LLMatcher.grammar_from_json_schema(schema_json))
+
+    def _ensure_mask(self) -> None:
+        if not self._mask_ready:
+            self._matcher.unsafe_compute_mask_ptr(self._buf.ctypes.data, self._buf.nbytes)
+            self._mask_ready = True
+
+    def is_allowed(self, tok: int) -> bool:
+        if not self.active or self._failed:
+            return True
+        tok = int(tok)
+        if not 0 <= tok < self.vocab_size:
+            return False
+        self._ensure_mask()
+        if self._matcher.is_error():
+            return tok == self.eos_token
+        return bool((int(self._buf[tok >> 5]) >> (tok & 31)) & 1)
 
     def allowed_mask(self) -> np.ndarray | None:
         if not self.active or self._failed:
             return None
-        self._matcher.unsafe_compute_mask_ptr(self._buf.ctypes.data, self._buf.nbytes)
+        self._ensure_mask()
         allowed = np.unpackbits(self._buf.view(np.uint8), bitorder='little')[:self.vocab_size]
         if self._matcher.is_error() or not allowed.any():
             allowed.fill(0)
@@ -97,6 +114,7 @@ class GrammarState:
         return masked
 
     def consume(self, tok: int) -> None:
+        self._mask_ready = False
         if not self.active:
             if int(tok) == self.after_token:
                 self.active = True
