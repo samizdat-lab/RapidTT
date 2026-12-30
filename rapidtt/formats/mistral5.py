@@ -85,6 +85,8 @@ def _function(fn):
 class Tokenizer(tokens.MarkedTokenizer):
     versions = {'tokenizer_sha256': TOKENIZER_SHA256}
     file, official, defaults, think_end = 'tekken.json', 'Mistral 5', DEFAULTS, THINK_END
+    effort_levels = ('none', 'low', 'high', 'max')
+    default_effort = 'high'
     argument = staticmethod(escape)             # _arguments()
 
     def __init__(self, directory):

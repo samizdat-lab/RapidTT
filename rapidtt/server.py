@@ -553,7 +553,23 @@ class App:
         return self.service.backend.info.get('image_tokens', 0) > 0
 
     def _card(self, name):
-        return model_card(name, self.created, self.served[0], self.context, self.takes_images)
+        efforts = getattr(self.tok, 'effort_levels', ('none', 'low', 'high', 'max'))
+        default = getattr(self.tok, 'default_effort', 'high')
+        return model_card(name, self.created, self.served[0], self.context, self.takes_images,
+                          effort_levels=efforts, default_effort=default)
+
+    @staticmethod
+    def _reasoning_effort(body):
+        effort = body.get('reasoning_effort')
+        if effort is not None:
+            return effort
+        r = body.get('reasoning')
+        if isinstance(r, dict):
+            if r.get('enabled') is False:
+                return 'none'
+            if r.get('effort') is not None:
+                return r.get('effort')
+        return None
 
     # ---- connection loop -----------------------------------------------------------------------------------
     async def _next_request(self, conn):
@@ -830,7 +846,7 @@ class App:
         try:
             # A long text takes some hundred milliseconds. The replies of others go on meanwhile.
             prompt = await asyncio.to_thread(self.tok.render_chat, messages, tools=tools, tool_choice=choice, template_kwargs=kwargs,
-                                             reasoning_effort=body.get('reasoning_effort'), response_format=rf,
+                                             reasoning_effort=self._reasoning_effort(body), response_format=rf,
                                              continue_final_message=cont, default_thinking_mode=self.default_thinking)
             if prompt.images:
                 if self.service.backend.ready and not self.takes_images:
@@ -937,12 +953,16 @@ class App:
     def guard_for(self, body, prompt):
         """Per-choice thinking-guard factory for a chat request (None: no guard can fire)."""
         budget = body.get('thinking_budget', body.get('max_thinking_tokens'))
+        if budget is None and isinstance(body.get('reasoning'), dict):
+            budget = body['reasoning'].get('max_tokens')
         if budget is not None and (isinstance(budget, bool) or not isinstance(budget, int) or budget < 1):
             raise bad('thinking_budget must be a positive integer', 'thinking_budget')
         if self.guard is None and budget is None:
             return lambda: None
         kw = body.get('chat_template_kwargs') or {}
-        effort = body.get('reasoning_effort', kw.get('reasoning_effort') if isinstance(kw, dict) else None)
+        effort = self._reasoning_effort(body)
+        if effort is None and isinstance(kw, dict):
+            effort = kw.get('reasoning_effort')
         try:
             effort = self.tok.effort_number(effort)
         except EncodingError:

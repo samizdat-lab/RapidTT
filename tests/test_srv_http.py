@@ -74,9 +74,25 @@ class Chat(Base):
             self.assertEqual(self.srv.request('GET', path)[0], 200)
         st, _, b = self.srv.request('GET', '/v1/models')
         self.assertEqual((st, b['object'], b['data'][0]['object']), (200, 'list', 'model'))
-        self.assertEqual(b['data'][0]['max_model_len'], 1048576)
-        name = b['data'][0]['id']
+        card = b['data'][0]
+        self.assertEqual(card['max_model_len'], 1048576)
+        self.assertEqual((card['context_window'], card['context_length'], card['max_output_tokens']),
+                         (1048576, 1048576, 131072))
+        self.assertEqual(card['input_modalities'], card['architecture']['input_modalities'])
+        self.assertEqual(card['output_modalities'], ['text'])
+        self.assertIn('high', card['supported_effort_levels'])
+        self.assertIn('reasoning_effort', card['supported_parameters'])
+        self.assertTrue(card['reasoning']['supported'])
+        name = card['id']
         self.assertEqual(self.srv.request('GET', f'/v1/models/{name}')[2]['id'], name)
+        st, _, r = self.chat(model=name, temperature=0, max_tokens=64, reasoning={'enabled': False},
+                             messages=[{'role': 'user', 'content': 'no think'}])
+        self.assertEqual(st, 200)
+        self.assertNotIn('reasoning_content', r['choices'][0]['message'])
+        st, _, r = self.chat(model=name, temperature=0, max_tokens=64, reasoning={'effort': 'low'},
+                             messages=[{'role': 'user', 'content': 'nested effort'}])
+        self.assertEqual(st, 200)
+        self.assertTrue(r['choices'][0]['message'].get('reasoning_content'))
         st, _, b = self.srv.request('GET', '/v1/models/nope')
         self.assertEqual((st, b['error']['code']), (404, 'model_not_found'))
         st, _, b = self.srv.request('GET', '/version')
@@ -670,6 +686,33 @@ class ThirdPartyClient(Base):
             if chunk.choices and chunk.choices[0].delta.content:
                 text += chunk.choices[0].delta.content
         self.assertIn('stream hf', text)
+
+
+class ModelCardMetadata(unittest.TestCase):
+    def test_standard_fields_and_reasoning_object(self):
+        from rapidtt.formats import deepseek_v41, glimmer, mistral5, qwen4
+        from rapidtt.server import App
+        from rapidtt.server_protocol import model_card
+        card = model_card('Qwen4-35B-A3B-Uncensored', 123, max_len=610304, images=True,
+                          effort_levels=qwen4.Tokenizer.effort_levels, default_effort=qwen4.Tokenizer.default_effort)
+        self.assertEqual((card['id'], card['name']), ('Qwen4-35B-A3B-Uncensored', 'Qwen4-35B-A3B-Uncensored'))
+        self.assertEqual((card['max_model_len'], card['context_window'], card['context_length'], card['max_output_tokens']),
+                         (610304, 610304, 610304, 131072))
+        self.assertEqual(card['input_modalities'], ['text', 'image'])
+        self.assertEqual(card['output_modalities'], ['text'])
+        self.assertEqual(card['architecture'], {'input_modalities': ['text', 'image'], 'output_modalities': ['text']})
+        self.assertEqual(card['supported_effort_levels'], ['none', 'low', 'high', 'xhigh'])
+        self.assertEqual(card['reasoning'], {'supported': True, 'default_effort': 'high',
+                                             'efforts': ['none', 'low', 'high', 'xhigh']})
+        self.assertEqual(glimmer.Tokenizer.effort_levels, ('none', 'low', 'medium', 'high', 'xhigh'))
+        self.assertEqual(mistral5.Tokenizer.effort_levels, ('none', 'low', 'high', 'max'))
+        self.assertEqual(deepseek_v41.Tokenizer.effort_levels, ('none', 'low', 'high', 'max'))
+        text_only = model_card('m', 1, max_len=4096, images=False)
+        self.assertEqual((text_only['input_modalities'], text_only['max_output_tokens']), (['text'], 4096))
+        self.assertEqual(App._reasoning_effort({'reasoning_effort': 'xhigh', 'reasoning': {'effort': 'low'}}), 'xhigh')
+        self.assertEqual(App._reasoning_effort({'reasoning': {'effort': 'low'}}), 'low')
+        self.assertEqual(App._reasoning_effort({'reasoning': {'enabled': False, 'effort': 'high'}}), 'none')
+        self.assertIsNone(App._reasoning_effort({}))
 
 
 if __name__ == '__main__':
