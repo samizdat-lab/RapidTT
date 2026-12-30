@@ -49,9 +49,9 @@ class Pieces:
 
 
 class Flash:
-    def __init__(self, cards, weights, state, model, embed, head, residual):
+    def __init__(self, cards, weights, state, model, embed, head, residual, times=True):
         """embed, head, residual: of the large model (nn/embed.py, nn/head.py, nn/residual.py)."""
-        self.cards, self.spec, self.embed, self.head = cards, model.draft, embed, head
+        self.cards, self.spec, self.embed, self.head, self.times = cards, model.draft, embed, head, times
         eps, layers = (model.norm_eps, None), model.draft.layers
         # Of the text. Two of the taps at a time
         into, scale = Pieces(weights, 'draft.into', len(self.spec.taps)), weights.values('draft.into_norm')
@@ -62,7 +62,7 @@ class Flash:
         self.text = Matrix(cards, weights, [name for pair in both for name in pair], loose=True)
         # Of a block
         self.residual = Residual(cards, np.concatenate([*(weights.values(f'draft.{l}.norms') for l in range(len(layers))), weights.values('draft.norm')]), eps,
-                                 residual)
+                                 residual or self.sum)
         self.layers = [Layer(cards, weights, state, l, layer.mixer, model.norm_eps) for l, layer in enumerate(layers)]
         self.at = [[self.text.at[name] for name in pair] for pair in both]
         self.context = Context(cards, [layer.mixer for layer in self.layers], model.norm_eps,
@@ -102,7 +102,7 @@ class Flash:
         pairs with the word before, the bits of BF16, [1, 1, rows, rank or more]. The first word of `more` in the table is the RMS of the
         embedding, with which the table of embeddings has been divided."""
         x, tt = self.residual, self.cards.tt
-        z = x.begin(self.embed.step(rows), 0, rows, times=True)
+        z = x.begin(self.embed.step(rows), 0, rows, times=self.times)
         for l, layer in enumerate(self.layers):
             z = x.add(layer.attend(z, rows, angles), None, 2*l+1)
             z = x.add(layer.feed(z, rows), None, 2*l+2)

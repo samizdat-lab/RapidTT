@@ -22,6 +22,7 @@ from dataclasses import dataclass, replace
 from functools import cached_property
 import json
 from math import isqrt
+import os
 from pathlib import Path
 
 from . import vision
@@ -578,6 +579,13 @@ def qwen4_moe(config, processor):
     draft = NextToken(tuple(LayerSpec(mtp.one_of('layer_types', kinds, kind), ffn, residual) for kind in mtp['layer_types']), None)
     mtp.built_in(hybrid=True, mtp_use_hidden_state_from_layer=None, rope_theta=rope['rope_theta'], num_hidden_layers=len(draft.layers))
     c.built_in(mtp_num_hidden_layers=len(draft.layers))
+    if os.environ.get('RAPIDTT_QWEN4_DFLASH2') == '1':
+        d_layer = LayerSpec(
+            GroupedAttention(16, 128, 2, Rope(10_000_000, 128), HeadNorm(True), False, 2048),
+            FeedForward(6144, 'silu', True),
+            Residual(),
+        )
+        draft = BlockDraft((d_layer,)*5, 7, (19, 23, 27, 31, 35), 248077, 2, 16, 16, 256)
     return ModelSpec(config['model_type'], hidden, c['vocab_size'], c['max_position_embeddings'], c['bos_token_id'],
                      c['eos_token_id'], c['pad_token_id'], eps, layers, draft, vision.qwen4(config, processor))
 

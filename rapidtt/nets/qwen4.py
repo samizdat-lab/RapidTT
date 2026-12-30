@@ -16,10 +16,12 @@ import numpy as np
 
 from ..nn import delta, lookup, moe
 from ..nn.ahead import Ahead, Own, whole
+from ..nn.attention import Angles, Place
 from ..nn.delta import Delta
 from ..nn.embed import Embed
 from ..nn.engine import Net
 from ..nn.entry import Entry
+from ..nn.flash import Flash
 from ..nn.gated import GatedStreams
 from ..nn.gated_chunk import GatedChunk
 from ..nn.head import Head, Order, Tables, Turned
@@ -28,7 +30,7 @@ from ..nn.lookup import Lookup
 from ..nn.moe import Experts, Router
 from ..nn.next import follow
 from ..nn.ngrams import NGramLayer
-from ..spec.model import LinearAttention
+from ..spec.model import BlockDraft, LinearAttention
 
 
 # The us of the programs of a step on so many cards, for one row, for up to 8, 16 and 32, with their weights in the ring (tools/measure/flow.py). By these
@@ -178,14 +180,22 @@ class Qwen4(Net):
         self.ngrams = {l: NGramLayer(cards, weights, f'layers.{l}.ngram', m.hidden, m.ngram.width, m.ngram.dilation, state, f'ngram.{l}',
                                      (*self.widths, *self.chunks), m.norm_eps) for l in m.ngram_layers}
         self.last = self.streams.read(weights, 'read')
+        is_flash = bool(self.block and isinstance(m.draft, BlockDraft))
+        if is_flash:
+            self.rounds = False
+            self.block = min(self.block, m.draft.block)
         turned = self.block and Turned.of(weights)          # copies of the head, for the drafts and for steps, and the words of the drafts on the cores that have them in L1
-        ordered = turned and Draft.first and os.environ.get('RAPIDTT_QWEN4_NO_ORDER') != '1'
+        ordered = (not is_flash) and turned and Draft.first and os.environ.get('RAPIDTT_QWEN4_NO_ORDER') != '1'
         self.order = Order.of(cards, m.vocab, Draft.first, Draft.more) if ordered else None
         self.head = Head(cards, weights, 'head', order=self.order)
         # The first projection of a mixer is on more cores than the other matrices, so there are two rings. Each holds the largest one that it gets, and the
         # one for the three others of a layer has what is left: then the memory brings them while the cards compute, and stands still while the experts are read.
         # One card has no sums, and what comes while a mixer computes makes that slower by more than it saves (8.5 ms a step, not 7.6, with both).
-        if turned:
+        if is_flash:
+            if turned:
+                self.head.use(Turned(cards, weights, order=None))
+            turned = False
+        elif turned:
             few = Turned(cards, weights, Draft.first, Draft.more, rows=m.hidden//64, order=self.order and self.order.draft)
             turned = few, Turned(cards, weights, order=self.order, draft=few)
             self.head.use(turned[1])
@@ -200,7 +210,17 @@ class Qwen4(Net):
                 steps[1] = self.events(dict(us, experts=us['experts']._replace(lead=2.4)))
             self.ahead = Ahead(cards, steps, rooms, rings=len(rooms))
         self.gates = GatedChunk(cards, m.hidden, m.norm_eps, early=3 if cards.n == 1 else 2) if self.chunks else None
-        self.drafts = Draft(cards, weights, state, m.draft, self.streams, m.hidden, m.norm_eps, self.gates, turned) if self.block else None
+        self.flash = self.angles = self.flash_place = None
+        if is_flash:
+            self.angles = Angles(cards, m.draft.layers[0].mixer.rope, state.slots, m.context)
+            flash_head = Head(cards, weights, 'draft.head') if 'draft.head' in weights.tensors else self.head
+            self.flash = Flash(cards, weights, state, m, self.embed, flash_head, None, times=False)
+            if self.chunks:
+                self.flash.lengthen(weights, self.chunks)
+                self.flash_place = {n: Place(cards, m.draft.layers[0].mixer.rope, n) for n in self.chunks}
+            self.drafts = None
+        else:
+            self.drafts = Draft(cards, weights, state, m.draft, self.streams, m.hidden, m.norm_eps, self.gates, turned) if self.block else None
         if self.drafts:
             self.head.use(self.drafts.copy)
             if self.drafts.head is not self.head.copy:
@@ -214,7 +234,7 @@ class Qwen4(Net):
             layer.mixer.widen()
         for n in self.chunks:
             moe.tables(cards, n, self.layers[0].experts.shape)
-        self.after = {n: self.embed.tokens(n) for n in self.chunks} if self.block else {}
+        self.after = {n: self.embed.tokens(n) for n in self.chunks} if self.drafts else {}
         if self.chunks:             # for tail(): the streams of its 32 rows, the last y for them, and what the head reads
             self.few, self.of_tail = self.gates.room(32), self.gates.read(weights, 'read')
             self.few_y = cards.put(np.zeros((1, 1, 32, m.hidden), 'f'), cards.tt.bfloat8_b)
@@ -238,6 +258,11 @@ class Qwen4(Net):
             for layer in self.layers:
                 layer.experts.divide(moe.Whole(self.cards, twice=twice))
 
+    def feed(self, rows, runs):
+        if rows.chunk and self.flash_place:
+            self.flash_place[rows.most].send(runs[0])
+        return None
+
     def follow(self, rows, runs):
         if not runs[0].text:                    # rows of a draft: its layer has no n-grams
             return
@@ -248,7 +273,7 @@ class Qwen4(Net):
         grams = chunk if rows.chunk else self.table.rows_of([(run.text, run.start, len(run.tokens)) for run in runs])
         for layer in self.ngrams.values():
             layer.feed(rows, grams)
-        if rows.chunk and self.block:           # The table of the draft layer has no rows for images: they are the token that stands for one.
+        if rows.chunk and self.drafts:          # The table of the draft layer has no rows for images: they are the token that stands for one.
             after = np.array([*runs[0].tokens[1:], *([] if runs[0].after is None else [runs[0].after])])
             self.embed.send(self.after[rows.most], np.where(after < self.vocab, after, self.model.vision.token if self.model.vision else 0))
 
@@ -263,6 +288,9 @@ class Qwen4(Net):
         return s
 
     def step(self, rows, s=None):
+        if self.flash:
+            self.angles.find(rows)
+        taps = self.flash.spec.taps if self.flash else ()
         s, y = self.begin(rows) if s is None else s, None
         for l in range(min(self.ngrams), len(self.layers)):
             if l in self.ngrams:                # they go between the write and the read, which are one program elsewhere
@@ -270,7 +298,10 @@ class Qwen4(Net):
                     self.streams.pass_on(s, y, None, rows, reduce=True)
                 self.ngrams[l].step(s, rows)
                 y = None
-            y = self.layers[l].step(s, self.streams.pass_on(s, y, self.layers[l].reads[0], rows, reduce=True), rows)
+            x = self.streams.pass_on(s, y, self.layers[l].reads[0], rows, reduce=True)
+            if l-1 in taps:
+                self.flash.read(taps.index(l-1), x, rows, self.angles)
+            y = self.layers[l].step(s, x, rows)
         x = self.streams.pass_on(s, y, self.last, rows, reduce=True)
         self.left = s, rows, x
         if self.ahead and isinstance(self.head.copy, Turned):
@@ -286,8 +317,15 @@ class Qwen4(Net):
 
     def prefill(self, rows):
         cards, gates, kept, reads = self.cards, self.gates, self.rooms[rows.most], [*self.of_chunk, None]
+        taps = self.flash.spec.taps if self.flash else ()
+        if self.flash:
+            self.flash_place[rows.most].find()
         gates.begin(kept, self.embed.chunk(rows.token, rows.given, own=True), reads[0])
         for l, layer in enumerate(self.layers):
+            if l-1 in taps:
+                cards.tt.copy(kept.x, self.flash.long[rows.most][1][taps.index(l-1)])
+                if l-1 == taps[-1]:
+                    self.flash.read_chunk(rows, self.flash_place[rows.most])
             last = self.drafts and l+1 == len(self.layers)          # then the draft layer reads the streams next, which lack the y of the experts alone
             y, before = layer.mix(kept.x, rows), None
             if last:
@@ -327,5 +365,16 @@ class Qwen4(Net):
     def pick(self, x):
         return self.head.pick(x, self.left[1] if self.left and self.left[2] is x else None)
 
+    def drafting(self, token, depth):
+        return [token]+[self.flash.spec.noise_token]*depth if self.flash else [token]
+
     def draft(self, rows, depth):
+        if self.flash:
+            self.angles.find(rows)
+            return self.flash.block(rows, self.angles)
         return self.drafts.propose(rows, depth)
+
+    def chosen(self, found, tokens, depth):
+        if self.flash:
+            return self.flash.walk(tokens, depth, *(a.reshape(-1, a.shape[-1]) for a in found))
+        return super().chosen(found, tokens, depth)
