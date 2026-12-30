@@ -251,9 +251,14 @@ void stream(Units& units, nn::word* z, uint32_t workers) {
 #else
     constexpr int32_t extra = 0;
 #endif
-#ifdef NN_ADAPT_SPLIT
-    constexpr int16_t row_bias[10] = {384, 320, 128, 128, 64, -64, -64, -128, -128, -64};
-    constexpr int16_t col_bias[11] = {64, 64, 64, 64, 64, 64, 0, -128, -128, -128, -128};
+#if defined(NN_ADAPT_SPLIT) && NN_ADAPT_SPLIT == 1
+    // Relieve NoC 0 vertical congestion on bottom rows (y=5..9) without overloading top rows on NoC 0.
+    constexpr int16_t row_bias[10] = {128, 64, 0, 0, -64, -128, -128, -192, -192, -128};
+    const int32_t core_extra = (NN_WIDE == 11 && cores == 110) ? int32_t(row_bias[get_absolute_logical_y()]) : extra;
+#elif defined(NN_ADAPT_SPLIT) && NN_ADAPT_SPLIT == 2
+    // Relieve both bottom rows and right columns (x=7..10 where NoC 1 is 20 us faster).
+    constexpr int16_t row_bias[10] = {128, 64, 0, 0, -64, -128, -128, -192, -192, -128};
+    constexpr int16_t col_bias[11] = {0, 0, 0, 0, 0, 0, -64, -128, -128, -128, -128};
     const int32_t core_extra = (NN_WIDE == 11 && cores == 110)
         ? int32_t(row_bias[get_absolute_logical_y()]) + int32_t(col_bias[get_absolute_logical_x()])
         : extra;

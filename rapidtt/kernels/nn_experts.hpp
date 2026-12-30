@@ -59,7 +59,14 @@ inline uint32_t rank() {
 #ifdef NN_RANK_ROW
     constexpr uint8_t col_order[] = {9, 10, 4, 5, 6, 7, 8, 0, 1, 2, 3};
     const uint32_t x = get_absolute_logical_x(), y = get_absolute_logical_y();
-    return y*NN_WIDE+(NN_WIDE == sizeof col_order ? col_order[x] : x);
+    const uint32_t r = y*NN_WIDE+(NN_WIDE == sizeof col_order ? col_order[x] : x);
+#if NN_RANK_ROW == 2
+    // Cores 0..NN_UNITS-1 prefetched the shared expert during routing and start ~1 unit ahead.
+    const uint32_t n = number();
+    return n < NN_UNITS ? n : NN_UNITS + r;
+#else
+    return r;
+#endif
 #else
     constexpr uint8_t order[] = {0, 2, 7, 8, 9, 10, 1, 4, 5, 6, 3};
     const uint32_t x = get_absolute_logical_x();
