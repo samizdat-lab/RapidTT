@@ -171,7 +171,7 @@ class Qwen4(Net):
             self.widths = (1, 8, 32)
         if self.chunks is None:
             # Beside the weights of experts in eight bits the L1 has no room for what 8,192 rows need
-            all_bfp4 = all(weights.format(f'layers.{l}.experts.up') == 'bfp4' for l in range(len(m.layers)))
+            all_bfp4 = all(weights.format(f'layers.{l}.experts.up') in ('bfp2', 'bfp4') for l in range(len(m.layers)))
             self.chunks = 512, 2048, max(4096, 2048*cards.n if all_bfp4 else 0)
         self.embed, self.streams = Embed(cards, weights), GatedStreams(cards, m.hidden, m.hc.rank, m.norm_eps)
         self.layers = [Layer(cards, weights, state, self.streams, f'layers.{l}', layer, m.hidden, m.norm_eps) for l, layer in enumerate(m.layers)]
@@ -205,7 +205,7 @@ class Qwen4(Net):
             self.head.use(self.drafts.copy)
             if self.drafts.head is not self.head.copy:
                 # Beside the units of expert weights, the shared one and their buffers for eight rows (moe.room)
-                all_exp_bfp4 = all(l.experts.formats[0] == 'bfp4' for l in self.layers) and self.drafts.layer.experts.formats[0] == 'bfp4'
+                all_exp_bfp4 = all(l.experts.formats[0] in ('bfp2', 'bfp4') for l in self.layers) and self.drafts.layer.experts.formats[0] in ('bfp2', 'bfp4')
                 self.draft_table = Tables(self.drafts.head.copy, self.head.copy) if turned else self.drafts.head, (776 if all_exp_bfp4 else 900) << 10
         # Of a chunk: what the parts read in it, what outlives a yield, and the tokens behind its rows
         self.of_chunk = [self.gates.read(weights, f'layers.{l}.{part}_read') for l in range(len(m.layers)) for part in ('mixer', 'moe')] if self.chunks else ()

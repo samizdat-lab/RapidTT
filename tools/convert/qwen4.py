@@ -225,11 +225,12 @@ class Experts:
         _, l, _, which = name.split('.')
 
         def make(_, format):
-            assert format == 'bfp4', format
-            if int(l) not in self.done:
+            assert format in ('bfp2', 'bfp4'), format
+            key = (int(l), format)
+            if key not in self.done:
                 s = reference.shapes(self.model, self.model.layers[int(l)])[1]
-                self.done = {int(l): reference.rounded(self.weights, s, int(l), [self.folder])}       # the next layer does not need this one
-            return self.done[int(l)][which == 'down']
+                self.done = {key: reference.rounded(self.weights, s, int(l), [self.folder], format)}       # the next layer does not need this one
+            return self.done[key][which == 'down']
         return make
 
 

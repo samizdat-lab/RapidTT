@@ -56,7 +56,7 @@ SLOW = 280                          # bytes of a router and what is beside it in
 ROOM = 1572864-192*1024-112576
 UNIT = 192*576                      # bytes of a unit of an expert with two matrices in mxfp4
 # format -> how the compute kernel multiplies with it (Kind in kernels/nn_experts_compute.cpp), and as what the FPU reads its tiles
-KINDS = dict(bfp4=(2, 'bfloat4_b'), bfp8=(0, 'bfloat8_b'), mxfp4=(1, 'bfloat4_b'))
+KINDS = dict(bfp4=(2, 'bfloat4_b'), bfp8=(0, 'bfloat8_b'), mxfp4=(1, 'bfloat4_b'), bfp2=(3, 'bfloat4_b'))
 # relu makes nearly nine of ten inner values of an expert of Mistral 5 zero, for every row other ones, and their rows of `down` add nothing. So a step reads only the others:
 # rows_apart() says how the experts stand then. False: whole tiles of `down`, as everywhere else
 SPARSE = True
@@ -853,14 +853,15 @@ class Experts:
     def _sum(self, h, near, t, rows, out='bf16'):
         """The last part of a chunk whose inner values are in L1: every row of y is the sum of what they give for its pairs."""
         tt, shape, p, y = self.cards.tt, self.shape, Launch(self.cards), self._empty(rows.most, out)
-        buffers, slot, pages_in = sum_room(shape, self.formats, self.of_chunk.units, rows.most, t.blocks, out)
+        buffers, slot, pages_in, eff_slots = sum_room(shape, self.formats, self.of_chunk.units, rows.most, t.blocks, out)
         for bytes, views in buffers:
             p.buffers.append(tt.CBDescriptor(bytes, p.cores(p.all), [
                 tt.CBFormatDescriptor(i, getattr(tt, FORMATS.get(format, format)), size, tt.TileDescriptor(*tile)) for i, format, size, tile in views]))
         for _ in range(PAGE+2+PAGES_OUT):
             p.semaphore()
+        bits_of = lambda f: 2 if f == 'bfp2' else (4 if f == 'bfp4' else 8)
         what = dict(pages_in=pages_in, pages_out=PAGES_OUT, runs=RUNS, run_tiles=RUN_TILES, grid=shape.grid, tile=TILE_BYTES[out], carry=0,
-                    bits=4 if self.formats[0] == 'bfp4' else 8, shared_bits=4 if self.formats[-1] == 'bfp4' else 8, **self._sizes(t, slot, near, window=READS))
+                    bits=bits_of(self.formats[0]), shared_bits=bits_of(self.formats[-1]), **self._sizes(t, slot, near, slots=eff_slots, window=READS))
         common = [a.buffer_address() for a in (y, t.pairs, t.list, *h)]
         for noc in range(2):
             p.move('nn_experts_sum_io', p.all, noc, common=common, side=noc, **what)
@@ -1036,11 +1037,10 @@ def weights_room(shape, formats, tiles, blocks, slots=SLOTS, slices=1):
     # The same memory has to be a number of tiles in both formats, and kernels/nn_mxfp4.hpp makes whole pages ready
     whole = lcm(sizes[-1]//gcd(*sizes), PAGE if 'mxfp4' in formats else 1)
     slot = -(-tiles//whole)*whole
-    if sizes[-1] > slots*sizes[0]:
-        raise ValueError(f'the shared expert in {formats[-1]} needs more room than {slots} others')
+    slots = max(slots, -(-sizes[-1]//sizes[0]))
     weights = [(i, KINDS[f][1], TILE_BYTES[f]) for ids, f in zip(((1, 4), (10, 11)), formats) for i in ids]
     plan = 64*(-(-(some+1)//2)+-(-(some*slices+1)//16))         # the list, and which are taken
-    return [(slots*slot*sizes[0], weights), (plan, [(7, 'uint32', plan)])], slot
+    return [(slots*slot*sizes[0], weights), (plan, [(7, 'uint32', plan)])], slot, slots
 
 
 # Of the program of a chunk that multiplies with up: the circular buffers of a core, [(bytes, [(index, format, page)])], how many pages of pairs x and h have
@@ -1066,7 +1066,7 @@ def _chunk_room(shape, formats, count, blocks, down, slices, limit):
     # Weights in mxfp4 are made BFP8 at once (Mxfp4Whole in kernels/nn_mxfp4.hpp), and the next ones can take their place. Others stay while the FPU needs
     # them.
     for depth, slots in ((2, 2), (2, 1), (1, 1)) if {*formats} == {'mxfp4'} else ((2, SLOTS), (1, SLOTS)):
-        weights, slot = weights_room(shape, formats, mine*width*wide+(inner*piece if down else 0), blocks, slots, slices)
+        weights, slot, eff_slots = weights_room(shape, formats, mine*width*wide+(inner*piece if down else 0), blocks, slots, slices)
         made = [(slot*size, [(12, KINDS['bfp8'][1], size)]) for size in (TILE_BYTES['bfp8'],) if 'mxfp4' in formats]
         buffers = [*weights, *made, (SLOTS*piece*2048, [(0, 'bf16', 2048)]), (depth*width*2048, [(i, 'bf16', 2048) for i in (2, 3)]),
                    ((depth+3)*384, [(9, 'uint32', 384)]), (SLOTS*256, [(8, 'uint32', SLOTS*256)])]
@@ -1075,7 +1075,7 @@ def _chunk_room(shape, formats, count, blocks, down, slices, limit):
         else:
             buffers.append((SLOTS*mine*2048, [(6, 'bf16', 2048)]))
         if sum(bytes for bytes, _ in buffers) <= limit:
-            return Room(buffers, depth, slot, slots, slices)
+            return Room(buffers, depth, slot, eff_slots, slices)
     raise ValueError(f'a chunk of {shape} needs {sum(bytes for bytes, _ in buffers)} bytes of L1, there are {limit}')
 
 
@@ -1083,7 +1083,7 @@ def sum_room(shape, formats, count, rows, blocks, out='bf16'):
     """The same for the program that multiplies with down and adds up (kernels/nn_experts_sum.hpp): [(bytes, [(index, format, page, tile)])], the
     tiles for the weights of an expert, and how many pages of h there is room for. out: the format of y."""
     inner, piece = count*shape.columns, shape.io//TILE//PAGE
-    weights, slot = weights_room(shape, formats, inner*piece, blocks)
+    weights, slot, eff_slots = weights_room(shape, formats, inner*piece, blocks)
     pages_in = next(n for n in range(PAGES_IN, 99) if n*inner % piece == 0) # in the end the tiles of y take the place of h
     whole, across, high = (TILE, TILE), min(piece, 4), -(-rows//TILE//blocks)
     notes = 64*(1+min(blocks, TILE))
@@ -1101,7 +1101,7 @@ def sum_room(shape, formats, count, rows, blocks, out='bf16'):
                *((bytes, [(*view, whole) for view in views]) for bytes, views in weights)]
     if sum(bytes for bytes, _ in buffers) > ROOM:
         raise ValueError(f'the sums of {rows} rows of {shape} need {sum(bytes for bytes, _ in buffers)} bytes of L1')
-    return buffers, slot, pages_in
+    return buffers, slot, pages_in, eff_slots
 
 
 def store(cards, parts):

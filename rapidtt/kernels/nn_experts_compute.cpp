@@ -39,6 +39,7 @@ template <> struct Kind<1> { using Format = Weights<false, 1>; };
 template <> struct Kind<1> { using Format = Mxfp4<experts::tall, experts::most, 7, experts::cb_hidden, wait>; };
 #endif
 template <> struct Kind<2> { using Format = Bfp4; };
+template <> struct Kind<3> { using Format = Bfp2; };
 
 // A core computes its units one by one: h = act(z x up) x the weight of the row in DST, and h x down is added to the sums of this core, in
 // L1. h does not leave the core. Then the cores of the output line add up the sums of all cores. All these sums are exact (to_grid).
