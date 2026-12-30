@@ -78,7 +78,8 @@ class Chat(Base):
         self.assertEqual(card['max_model_len'], 1048576)
         self.assertEqual((card['context_window'], card['context_length'], card['max_output_tokens']),
                          (1048576, 1048576, 131072))
-        self.assertEqual((card['input_modalities'], card['output_modalities']), (['text'], ['text']))
+        self.assertEqual(card['input_modalities'], card['architecture']['input_modalities'])
+        self.assertEqual(card['output_modalities'], ['text'])
         self.assertIn('high', card['supported_effort_levels'])
         self.assertIn('reasoning_effort', card['supported_parameters'])
         self.assertTrue(card['reasoning']['supported'])
@@ -685,6 +686,33 @@ class ThirdPartyClient(Base):
             if chunk.choices and chunk.choices[0].delta.content:
                 text += chunk.choices[0].delta.content
         self.assertIn('stream hf', text)
+
+
+class ModelCardMetadata(unittest.TestCase):
+    def test_standard_fields_and_reasoning_object(self):
+        from rapidtt.formats import deepseek_v41, glimmer, mistral5, qwen4
+        from rapidtt.server import App
+        from rapidtt.server_protocol import model_card
+        card = model_card('Qwen4-35B-A3B-Uncensored', 123, max_len=610304, images=True,
+                          effort_levels=qwen4.Tokenizer.effort_levels, default_effort=qwen4.Tokenizer.default_effort)
+        self.assertEqual((card['id'], card['name']), ('Qwen4-35B-A3B-Uncensored', 'Qwen4-35B-A3B-Uncensored'))
+        self.assertEqual((card['max_model_len'], card['context_window'], card['context_length'], card['max_output_tokens']),
+                         (610304, 610304, 610304, 131072))
+        self.assertEqual(card['input_modalities'], ['text', 'image'])
+        self.assertEqual(card['output_modalities'], ['text'])
+        self.assertEqual(card['architecture'], {'input_modalities': ['text', 'image'], 'output_modalities': ['text']})
+        self.assertEqual(card['supported_effort_levels'], ['none', 'low', 'high', 'xhigh'])
+        self.assertEqual(card['reasoning'], {'supported': True, 'default_effort': 'high',
+                                             'efforts': ['none', 'low', 'high', 'xhigh']})
+        self.assertEqual(glimmer.Tokenizer.effort_levels, ('none', 'low', 'medium', 'high', 'xhigh'))
+        self.assertEqual(mistral5.Tokenizer.effort_levels, ('none', 'low', 'high', 'max'))
+        self.assertEqual(deepseek_v41.Tokenizer.effort_levels, ('none', 'low', 'high', 'max'))
+        text_only = model_card('m', 1, max_len=4096, images=False)
+        self.assertEqual((text_only['input_modalities'], text_only['max_output_tokens']), (['text'], 4096))
+        self.assertEqual(App._reasoning_effort({'reasoning_effort': 'xhigh', 'reasoning': {'effort': 'low'}}), 'xhigh')
+        self.assertEqual(App._reasoning_effort({'reasoning': {'effort': 'low'}}), 'low')
+        self.assertEqual(App._reasoning_effort({'reasoning': {'enabled': False, 'effort': 'high'}}), 'none')
+        self.assertIsNone(App._reasoning_effort({}))
 
 
 if __name__ == '__main__':
