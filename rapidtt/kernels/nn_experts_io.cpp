@@ -247,31 +247,13 @@ void stream(Units& units, nn::word* z, uint32_t workers) {
     Ring rings[2] = {{cb_routed+3*side, 0, times*NN_RING, 0, 0}, {cb_shared+3*side, 0, times*NN_SHARED_RING, 0, 0}};
     for (Ring& r : rings) if (r.groups) r.base = get_write_ptr(r.cb);
 #ifdef NN_SPLIT
-    constexpr int32_t extra = NN_SPLIT;
+    constexpr uint32_t extra = NN_SPLIT;
 #else
-    constexpr int32_t extra = 0;
+    constexpr uint32_t extra = 0;
 #endif
-#if defined(NN_ADAPT_SPLIT) && NN_ADAPT_SPLIT == 1
-    // Relieve NoC 0 vertical congestion on bottom rows (y=5..9) without overloading top rows on NoC 0.
-    constexpr int16_t row_bias[10] = {128, 64, 0, 0, -64, -128, -128, -192, -192, -128};
-    const int32_t core_extra = (NN_WIDE == 11 && cores == 110) ? int32_t(row_bias[get_absolute_logical_y()]) : extra;
-#elif defined(NN_ADAPT_SPLIT) && NN_ADAPT_SPLIT == 2
-    // Relieve both bottom rows and right columns (x=7..10 where NoC 1 is 20 us faster).
-    constexpr int16_t row_bias[10] = {128, 64, 0, 0, -64, -128, -128, -192, -192, -128};
-    constexpr int16_t col_bias[11] = {0, 0, 0, 0, 0, 0, -64, -128, -128, -128, -128};
-    const int32_t core_extra = (NN_WIDE == 11 && cores == 110)
-        ? int32_t(row_bias[get_absolute_logical_y()]) + int32_t(col_bias[get_absolute_logical_x()])
-        : extra;
-#else
-    const int32_t core_extra = extra;
-#endif
-#ifdef NN_WINDOW
-    const uint32_t window = workers < cores ? 4 : NN_WINDOW;
-#else
     const uint32_t window = workers < cores ? 4 : 2;
-#endif
     uint8_t ring_of[ids];
-    uint32_t started = 0, handed = 0, j = pages, g = groups, first = 0, to = 0, page = 0, first_half = 0;     // j: the next read of the last group. first: its first page
+    uint32_t started = 0, handed = 0, j = pages, g = groups, first = 0, to = 0, page = 0;     // j: the next read of the last group. first: its first page
     Unit unit = {};
 #ifdef NN_PUSHED
     const auto flag = nn::words(get_common_arg_val<uint32_t>(2+NN_CARRY));
@@ -320,11 +302,8 @@ void stream(Units& units, nn::word* z, uint32_t workers) {
             Ring& r = rings[unit.shared];
             if (cb_pages_reservable_at_back(r.cb, (r.under_way+1)*group)) {
                 page = 2*half[unit.shared];
-                const int32_t lim = int32_t(half[unit.shared]/2) & ~63;
-                const int32_t sp = core_extra > lim ? lim : (core_extra < -lim ? -lim : core_extra);
-                first_half = uint32_t(int32_t(half[unit.shared]) + sp);
                 first = pages*g++;
-                to = r.base+r.slot*pages*page+(side ? first_half : 0);
+                to = r.base+r.slot*pages*page+side*(page/2+extra);
                 if (++r.slot == r.groups) r.slot = 0;
                 ring_of[started % ids] = unit.shared;
                 noc_async_read_set_trid(1+started++ % ids);
@@ -335,10 +314,8 @@ void stream(Units& units, nn::word* z, uint32_t workers) {
         const uint32_t under_way = noc_reads_num_issued[noc_index]-NOC_STATUS_READ_REG(noc_index, NIU_MST_RD_RESP_RECEIVED);
         if (j < pages && free && under_way < window << unit.shared) {
             const uint32_t p = first+j;
-            const uint32_t off = side ? first_half : 0;
-            const uint32_t len = side ? page - first_half : first_half;
-            const uint32_t from = unit.address+p/nn::banks*page+off;
-            noc_async_read_one_packet(nn::bank((unit.bank+p) % nn::banks, from), to+j++*page, len);
+            const uint32_t from = unit.address+p/nn::banks*page+side*(page/2+extra);
+            noc_async_read_one_packet(nn::bank((unit.bank+p) % nn::banks, from), to+j++*page, side ? page/2-extra : page/2+extra);
         }
     }
     nn::mark(4);

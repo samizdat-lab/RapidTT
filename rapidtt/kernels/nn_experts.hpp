@@ -53,28 +53,13 @@ constexpr uint32_t swap(uint32_t n) {
     return n;
 }
 inline uint32_t number() { return swap(spread::number()); }
-// Where this core stands among those that get what is left over. Row-major top-down prioritizes faster top rows (y=0..4) before bottom rows (y=7..9).
+// Where this core stands among those that get what is left over. Row-major top-down prioritizes faster top rows (y=0..4) before slower bottom rows (y=7..9).
 inline uint32_t rank() {
     constexpr uint32_t rows = cores/NN_WIDE;
-#ifdef NN_RANK_ROW
+#ifdef NN_FUSED
     constexpr uint8_t col_order[] = {9, 10, 4, 5, 6, 7, 8, 0, 1, 2, 3};
     const uint32_t x = get_absolute_logical_x(), y = get_absolute_logical_y();
-    const uint32_t r = y*NN_WIDE+(NN_WIDE == sizeof col_order ? col_order[x] : x);
-#if NN_RANK_ROW == 2
-    // Bijection [0..cores-1]: shared-prefetch cores (number() < NN_UNITS) first, then remaining cores in row-major order.
-    const uint32_t n = number();
-    if (n < NN_UNITS) return n;
-    uint32_t below = 0;
-    for (uint32_t i = 0; i < NN_UNITS; ++i) {
-        const uint32_t c = spread::core(swap(i));
-        const uint32_t ix = c % NN_WIDE, iy = c / NN_WIDE;
-        const uint32_t ir = iy*NN_WIDE+(NN_WIDE == sizeof col_order ? col_order[ix] : ix);
-        if (ir < r) ++below;
-    }
-    return NN_UNITS + r - below;
-#else
-    return r;
-#endif
+    return y*NN_WIDE+(NN_WIDE == sizeof col_order ? col_order[x] : x);
 #else
     constexpr uint8_t order[] = {0, 2, 7, 8, 9, 10, 1, 4, 5, 6, 3};
     const uint32_t x = get_absolute_logical_x();

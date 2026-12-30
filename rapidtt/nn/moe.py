@@ -668,15 +668,8 @@ class Experts:
             late.append(marks)
         if router:
             # Bytes of each page that NoC 0 takes over from NoC 1: let both halves of the last weights come at the same time.
-            split = int(os.environ.get('RAPIDTT_EXPERTS_SPLIT', '256' if rows.most == 1 else '128'))
-            what.update(fused=True, units=self.units, split=split, inputs=width, chosen=shape.chosen,
+            what.update(fused=True, units=self.units, split=256 if rows.most == 1 else 128, inputs=width, chosen=shape.chosen,
                         shared=True, sigmoid=False, bias_logit=False)
-            if (ad := int(os.environ.get('RAPIDTT_EXPERTS_ADAPT_SPLIT', '0'))):
-                what['adapt_split'] = ad
-            if (rr := int(os.environ.get('RAPIDTT_EXPERTS_RANK_ROW', '0'))):
-                what['rank_row'] = rr
-            if (ew := os.environ.get('RAPIDTT_EXPERTS_WINDOW')):
-                what['window'] = int(ew)
             late = [router.matrix, rows.table]
         if isinstance(z, Parts):
             what.update(z.constants())
