@@ -18,6 +18,7 @@ The matrices of a read, [inputs, outputs], the streams one behind the other:
     up                  rank to 4 x hidden
 The last read of a model has no inject. Behind it 1/rms of the streams stands in the place of the gates for y (entry.py).
 """
+import os
 import secrets
 
 import numpy as np
@@ -30,7 +31,7 @@ from .weights import TILE_BYTES, pack
 STREAMS = 4
 PAGE = 8                            # tiles
 STAMP = 64                          # bytes behind a tile that goes to another core
-RATE, AHEAD = 360, 900              # bytes that the memory sends in a clock, and clocks before its time when a page is asked for
+RATE, AHEAD = int(os.environ.get('RAPIDTT_GATED_RATE', '360')), int(os.environ.get('RAPIDTT_GATED_AHEAD', '900'))              # bytes that the memory sends in a clock, and clocks before its time when a page is asked for
 
 
 class Read:

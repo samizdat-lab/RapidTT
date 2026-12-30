@@ -168,9 +168,14 @@ finally:
         json.dump(result, f, default=str)
     os.replace(spec['result'] + '.tmp', spec['result'])
     if direct and backend.teardown.get('released'):
+        import threading
+        code = 0 if result.get('exit_codes') == [0] else 1
+        t = threading.Timer(10.0, os._exit, args=(code,))
+        t.daemon = True
+        t.start()
         sys.stdout.flush()
         sys.stderr.flush()
-        os._exit(0 if result.get('exit_codes') == [0] else 1)
+        sys.exit(code)
 """
 def serve_layout(options, server=()):
     """(batch, slot context, engine flags) from the engine options that are given."""
