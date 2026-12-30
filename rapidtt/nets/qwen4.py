@@ -179,7 +179,8 @@ class Qwen4(Net):
                                      (*self.widths, *self.chunks), m.norm_eps) for l in m.ngram_layers}
         self.last = self.streams.read(weights, 'read')
         turned = self.block and Turned.of(weights)          # copies of the head, for the drafts and for steps, and the words of the drafts on the cores that have them in L1
-        self.order = Order.of(cards, m.vocab, Draft.first, Draft.more) if (turned and Draft.first) else None
+        ordered = turned and Draft.first and os.environ.get('RAPIDTT_QWEN4_NO_ORDER') != '1'
+        self.order = Order.of(cards, m.vocab, Draft.first, Draft.more) if ordered else None
         self.head = Head(cards, weights, 'head', order=self.order)
         # The first projection of a mixer is on more cores than the other matrices, so there are two rings. Each holds the largest one that it gets, and the
         # one for the three others of a layer has what is left: then the memory brings them while the cards compute, and stands still while the experts are read.
