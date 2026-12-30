@@ -213,9 +213,8 @@ class HostSampler:
                  self._bias.get(i, 0.)) for i in sorted(ids)], dtype=_EDIT)
         return self._edits
 
-    def _masked_edits(self, row, edits):
-        # Native peak rejects nonfinite raw logits. Mask by edit so logprobs still use the originals.
-        blocked = self._grammar.mask_logits(row) == -np.inf
+    def _masked_edits(self, allowed, edits):
+        blocked = allowed == 0
         if self.n_out < self.p.min_tokens:
             blocked[self._stop_mask] = True
             if blocked.all():
@@ -237,7 +236,16 @@ class HostSampler:
             raise ValueError('invalid logits row')
         edits, result = self._sparse(), self._result
         if self._grammar is not None and self._grammar.active:
-            edits = self._masked_edits(row, edits)
+            allowed = self._grammar.allowed_mask() if hasattr(self._grammar, 'allowed_mask') else (self._grammar.mask_logits(row) != -np.inf)
+            if allowed is not None:
+                if p.greedy and not (p.logprobs or self._penalties or self._bias or self.n_out < p.min_tokens):
+                    if not np.isfinite(row).all():
+                        raise FloatingPointError(_ERRORS[-1])
+                    idx = np.flatnonzero(allowed)
+                    if not len(idx):
+                        raise FloatingPointError(_ERRORS[-2])
+                    return int(idx[int(np.argmax(row[idx]))]), None
+                edits = self._masked_edits(allowed, edits)
         u_rand = u if u is not None else 0. if p.greedy else self.rng.random()
         tok = self._row(row.ctypes.data, edits.ctypes.data, len(edits), self._opts, -1 if draft is None else int(draft), -1,
                         u_rand, self._random, result)

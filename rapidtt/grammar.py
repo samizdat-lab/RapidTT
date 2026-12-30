@@ -62,9 +62,11 @@ def validate_json_schema(schema_json: str) -> None:
     if _enabled():
         try:
             grammar = llguidance.LLMatcher.grammar_from_json_schema(schema_json)
-            llguidance.LLMatcher.validate_grammar(grammar)
+            err = llguidance.LLMatcher.validate_grammar(grammar)
         except Exception as exc:
             raise ValueError(f'invalid JSON schema: {exc}') from exc
+        if err:
+            raise ValueError(f'invalid JSON schema: {err}')
 
 
 class GrammarState:
@@ -76,14 +78,20 @@ class GrammarState:
         self._buf = np.empty((vocab_size + 31) // 32, dtype=np.uint32)
         self._matcher = llguidance.LLMatcher(lltok, llguidance.LLMatcher.grammar_from_json_schema(schema_json))
 
-    def mask_logits(self, row: np.ndarray) -> np.ndarray:
+    def allowed_mask(self) -> np.ndarray | None:
         if not self.active or self._failed:
-            return row
+            return None
         self._matcher.unsafe_compute_mask_ptr(self._buf.ctypes.data, self._buf.nbytes)
         allowed = np.unpackbits(self._buf.view(np.uint8), bitorder='little')[:self.vocab_size]
         if self._matcher.is_error() or not allowed.any():
             allowed.fill(0)
             allowed[self.eos_token] = 1
+        return allowed
+
+    def mask_logits(self, row: np.ndarray) -> np.ndarray:
+        allowed = self.allowed_mask()
+        if allowed is None:
+            return row
         masked = row.astype(np.float32, copy=True)
         masked[allowed == 0] = -np.inf
         return masked
