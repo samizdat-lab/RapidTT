@@ -269,11 +269,13 @@ struct Start {
     // Tiles in BFP: a number in the first row, for each column of DST, and its negative. y+anchor-anchor is y in whole steps of 2^-NN_GRID, for next to
     // the anchor FP32 has just these. A tile has an exponent for each row of a face, 16 bytes for a face, and then the mantissas with their signs.
     static uint32_t anchors(uint32_t cb, uint32_t bits) {
-        constexpr uint32_t exponent = 127+23-NN_GRID;   // 1.75 x 2^(23-NN_GRID)
+        const uint32_t exponent = bits == 2 ? (127+24-NN_GRID) : (127+23-NN_GRID);
         const uint32_t tile = 16+32*bits;               // words
         const auto to = nn::words(get_write_ptr(cb));
         for (uint32_t t = 0; t < 2*go_down; ++t) {
-            const uint32_t value = bits == 4 ? (t < go_down ? 0x77777777 : 0xffffffff) : t < go_down ? 0x70707070 : 0xf0f0f0f0;
+            const uint32_t value = bits == 2 ? (t < go_down ? 0x55555555 : 0xffffffff)
+                                 : bits == 4 ? (t < go_down ? 0x77777777 : 0xffffffff)
+                                 : t < go_down ? 0x70707070 : 0xf0f0f0f0;
             for (uint32_t face = 0; face < 2; ++face) {
                 to[t*tile+4*face] = exponent;
                 for (uint32_t k = 0; k < bits/2; ++k) to[t*tile+16+8*bits*face+k] = value;

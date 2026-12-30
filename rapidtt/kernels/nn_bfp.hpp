@@ -48,6 +48,23 @@ struct Weights {
 using Bfp = Weights<true>;
 using Bfp4 = Weights<false>;
 
+#ifdef TRISC_UNPACK
+// TT-NN has no BFP2_b. Buffers with such tiles say that they have BFP4_b, in pages of 320 bytes, and this configures SrcA for BFP2_b (15u).
+inline void two_bits_srca(uint32_t cb) {
+    const auto id = get_operand_id(cb);
+    _llk_unpack_reconfig_data_format_srca_impl_<DST_ACCUM_MODE, p_dim_stride_target::IGNORE, false>(
+        15u, 15u, 320/16, get_operand_face_r_dim(id), get_operand_num_faces(id));
+    llk_unpack_reconfig_tile_shape_srca(cb);
+}
+#endif
+
+struct Bfp2 : Weights<false> {
+    static ALWI void start(uint32_t in, uint32_t cb, uint32_t outs) {
+        Weights<false>::start(in, cb, outs);
+        UNPACK((two_bits_srca(cb)));
+    }
+};
+
 #if NN_UP_TILE == 320 && defined(TRISC_UNPACK)
 // TT-NN has no BFP2_b. The same BFP4_b buffer hands over both matrices. Only while multiplying with up does SrcA see 320-byte tiles.
 inline void up2(uint32_t cb) {
@@ -77,8 +94,16 @@ struct WeightsTimesUpper : Weights<lower> {
     }
 };
 
+struct Bfp2TimesUpper : WeightsTimesUpper<false> {
+    static ALWI void start(uint32_t in, uint32_t cb, uint32_t outs) {
+        WeightsTimesUpper<false>::start(in, cb, outs);
+        UNPACK((two_bits_srca(cb)));
+    }
+};
+
 // These by the numbers that nn/moe.py gives the formats. A chunk has much more to compute than a step for the weights that it reads.
 template <uint32_t kind> struct OfKind;
 template <> struct OfKind<0> { using Format = WeightsTimesUpper<true>; };
 template <> struct OfKind<2> { using Format = WeightsTimesUpper<false>; };
+template <> struct OfKind<3> { using Format = Bfp2TimesUpper; };
 template <uint32_t kind> using TimesUpper = typename OfKind<kind>::Format;
