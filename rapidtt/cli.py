@@ -552,6 +552,7 @@ def run_server(args, machine, plan, front, folder, run_id, stop):
         for rank, ((host, path, _), (_, _, visible)) in enumerate(zip(places, plan.ranks)):
             argv = launch.serve_worker_argv(path, rank, plan.layout, len(places))
             env_pass = [f'{k}={v}' for k, v in sorted(os.environ.items()) if k.startswith(('RAPIDTT_QWEN4_', 'RAPIDTT_COPY_'))]
+            env_pass.extend(f'{k}={os.environ[k]}' for k in ('RAPIDTT_TOKENIZER_DIR', 'RAPIDTT_REQUIRE_GRAMMAR') if k in os.environ)
             if visible is not None:
                 env_pass.insert(0, f'TT_VISIBLE_DEVICES={visible}')
             if env_pass:

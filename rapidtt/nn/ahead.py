@@ -112,6 +112,11 @@ def whole(matrices):
     return dict(most)
 
 
+def pushable(matrix):
+    run = matrix.runs[0]
+    return matrix.deep and run.cores % BANKS == 0 and run.piece[1] <= 8 and len(run.matrices) == 1
+
+
 class Ring:
     """The L1 that the memory fills for the matrices on so many cores."""
     def __init__(self, matrices, room):
@@ -124,7 +129,7 @@ class Ring:
         self.cores = matrices[0].runs[0].cores
         kinds = {(m, *m.runs[0].piece, m.runs[0].formats, m.runs[0].matrices[0].shape[-2]) for m in matrices}
         for m, high, columns, formats, inputs in kinds:
-            if not m.deep or self.cores % BANKS or columns > 8 or len(m.runs[0].matrices) > 1:
+            if not pushable(m):
                 raise ValueError(f'the memory cannot push {inputs} rows in {formats} for {self.cores} cores in blocks of {high} x {columns} tiles')
         size = {m: high*columns*TILE_BYTES[formats[0]] for m, high, columns, formats, _ in kinds}
         self.blocks = [(size[m], m.runs[0].matrices[0].shape[-2]//(32*m.runs[0].piece[0])) for m in matrices]

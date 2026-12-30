@@ -535,9 +535,12 @@ class Driver(BatchDriver):
             if not hasattr(self.room, 'rows'):
                 self.room.rows = np.empty((1, VOCAB), '<f4')
             first = ends[l].start
+            def row(i):
+                return self.model.logits([first+i], self.room.rows)[0]
             try:
-                return l.key.sampler.follow(drafts.get(l, ()), lambda i, options, u: self.model.draw(first+i, options, u),
-                                            lambda i: self.model.logits([first+i], self.room.rows)[0])
+                if l.key.params.json_schema:
+                    return l.key.sampler.verify(drafts.get(l, ()), row)
+                return l.key.sampler.follow(drafts.get(l, ()), lambda i, options, u: self.model.draw(first+i, options, u), row)
             except FloatingPointError:
                 return None
         drawn = {l: sample(l) for l in ends if l.key.sampled and l.key.sampler.plain}
