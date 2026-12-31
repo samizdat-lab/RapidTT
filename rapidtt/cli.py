@@ -531,7 +531,8 @@ def run_server(args, machine, plan, front, folder, run_id, stop):
         list(pool.map(lambda p: stage(p[0], folder, digest, p[1], runtime, p[2]), places))
     if stop.is_set():
         return 130
-    direct = len(plan.ranks) == 1 and plan.ranks[0][0] == 'localhost' and os.environ.get('RAPIDTT_SUBPROCESS_WORKER') != '1'
+    uses_aside = plan.model.startswith(('mistral-5-', 'deepseek-v4.1-'))
+    direct = len(plan.ranks) == 1 and plan.ranks[0][0] == 'localhost' and not uses_aside and os.environ.get('RAPIDTT_SUBPROCESS_WORKER') != '1'
     address = ['--host', args.host, '--port', str(args.port)]
     if direct:
         worker_path = places[0][1]
