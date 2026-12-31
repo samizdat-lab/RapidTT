@@ -22,6 +22,8 @@ they share, 1/n of the inner numbers of the feed-forward part and 1/n of the voc
 A layer of a step is seven programs: four products (nn/matrix.py), the attention with its cache (nn/attention.py), and twice the residual with
 the norms around it (nn/residual.py). On several cards two sums come with them. Between them the activations are lines (nn/rows.py).
 """
+import os
+
 import numpy as np
 
 from ..nn.ahead import Ahead
@@ -39,7 +41,7 @@ RING, BESIDE = 512 << 10, 40 << 10  # bytes of L1: for the weights that come ahe
 
 class Glimmer(Net):
     model, vocab, context = MODEL, MODEL.vocab, MODEL.context
-    widths = 8, 32
+    widths = tuple(sorted(int(x) for x in os.environ.get('RAPIDTT_GLIMMER_WIDTHS', '8,16,32').split(',') if x.strip()))
     people = 8                      # nn/attention.py gives each of them columns of cores of its own, of the 11 of a card
     copy_first = 31                 # a step of 32 rows costs it little more than one of 8
     # Rows of a chunk. Each half of the cores of a card computes half of its rows of tiles: of 1,920 four cards would have 15 each, and one half would
